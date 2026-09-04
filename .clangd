@@ -1,0 +1,11 @@
+CompileFlags:
+  Add:
+    - -x
+    - c++
+    - --driver-mode=g++
+    - --target=x86_64-w64-mingw32
+    - -fms-extensions
+    - -std=c++23
+    - -Wno-c23-extensions
+    - -Wall
+    - --embed-dir=${workspaceFolder}

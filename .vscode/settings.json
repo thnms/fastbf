@@ -1,0 +1,6 @@
+{
+    "clangd.arguments": [
+        "--query-driver=C:\\mingw64\\bin\\g++.exe",
+        "--background-index"
+    ]
+}

@@ -1,0 +1,16 @@
+BITS 64
+section .data
+    ; nothing
+section .text
+    mov rax, 0xfffffffefffffffe ; (placeholder)
+    mov rcx, [rbx+30000] ; rcx = cursor
+
+    mov rdx, rcx ; rdx = rcx
+    add rdx, 30000 ; rdx -= 30000
+    sub rdx, rax
+
+    sub rcx, rax ; rcx가 0 미만이면 signed flag = 1
+
+    cmovc rcx, rdx ; if (sf) rcx = rdx
+
+    mov [rbx+30000], rcx ; cursor = rcx

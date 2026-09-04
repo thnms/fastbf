@@ -1,0 +1,6 @@
+[
+{
+  "directory": "c:\\Users\\78hum\\OneDrive\\바탕 화면\\fastbf",
+  "arguments": ["C:\\mingw64\\bin\\g++.exe", "-c", "-m64", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-O3", "-std=c++23", "-DNDEBUG", "-o", "build\\.objs\\fastbf\\mingw64\\x64\\release\\src\\main.cpp.o", "src\\main.cpp"],
+  "file": "src\\main.cpp"
+}]

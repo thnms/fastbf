@@ -1,0 +1,223 @@
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+template <typename T>
+concept Patchable = std::is_trivially_copyable_v<T>;
+
+template<Patchable T>
+struct Patch {
+    using value_type = T;
+    std::size_t offset;
+};
+
+template <std::size_t N, typename... Ps>
+struct PatchableCode {
+    static constexpr std::size_t code_size = N;
+    const std::uint8_t (&code)[N];
+    const std::tuple<Patch<Ps>...> patches = {};
+};
+
+namespace blobs {
+    constexpr std::uint8_t add[] = {
+        #embed "../blobs/add.bin"
+    };
+
+    constexpr std::uint8_t move[] = {
+        #embed "../blobs/move.bin"
+    };
+
+    constexpr std::uint8_t move_back[] = {
+        #embed "../blobs/move_back.bin"
+    };
+
+    constexpr std::uint8_t print[] = {
+        #embed "../blobs/print.bin"
+    };
+
+    constexpr std::uint8_t input[] = {
+        #embed "../blobs/input.bin"
+    };
+
+    constexpr std::uint8_t loop_start[] = {
+        #embed "../blobs/loop_start.bin"
+    };
+
+    constexpr std::uint8_t loop_end[] = {
+        #embed "../blobs/loop_end.bin"
+    };
+
+    constexpr std::uint8_t move_args[] = {
+        #embed "../blobs/movargs.bin"
+    };
+
+    constexpr std::uint8_t printchr[] = {
+        #embed "../blobs/printchr.bin"
+    };
+
+    constexpr std::uint8_t prologue[] = {
+        0x53,                               // push rbx
+        0x41, 0x54,                     // push r12
+        0x41, 0x55,                     // push r13
+        0x48, 0x83, 0xEC, 0x20  // sub rsp, 0x20
+    };
+
+    const uint8_t epilogue[] = {
+        0x48, 0x83, 0xC4, 0x20, // add rsp, 0x20
+        0x41, 0x5D,                     // pop r13
+        0x41, 0x5C,                     // pop r12
+        0x5B,                               // pop rbx
+        0xC3                                // ret
+    };
+};
+
+namespace templates {
+    constexpr PatchableCode<sizeof(blobs::move_args)> move_args = {
+        .code = blobs::move_args,
+        .patches = {},
+    };
+
+    constexpr Patch<std::int64_t> add_patch = { .offset = 0x02 };
+    constexpr PatchableCode<sizeof(blobs::add), std::int64_t> add = {
+        .code = blobs::add,
+        .patches = { add_patch },
+    };
+
+    constexpr Patch<std::uint64_t> move_patch = { .offset = 0x02 };
+    constexpr PatchableCode<sizeof(blobs::move), std::uint64_t> move = {
+        .code = blobs::move,
+        .patches = { move_patch },
+    };
+
+    constexpr Patch<std::uint64_t> move_back_patch = { .offset = 0x12 };
+    constexpr PatchableCode<sizeof(blobs::move_back), std::uint64_t> move_back = {
+        .code = blobs::move_back,
+        .patches = { move_back_patch },
+    };
+
+    constexpr PatchableCode<sizeof(blobs::print)> print = {
+        .code = blobs::print,
+        .patches = {},
+    };
+
+    constexpr PatchableCode<sizeof(blobs::input)> input = {
+        .code = blobs::input,
+        .patches = {},
+    };
+
+    constexpr Patch<std::int32_t> loop_start_patch = { .offset = 0x13 };
+    constexpr PatchableCode<sizeof(blobs::loop_start), std::int32_t> loop_start = {
+        .code = blobs::loop_start,
+        .patches = { loop_start_patch },
+    };
+
+    constexpr Patch<std::int32_t> loop_end_patch = { .offset = 0x13 };
+    constexpr PatchableCode<sizeof(blobs::loop_end), std::int32_t> loop_end = {
+        .code = blobs::loop_end,
+        .patches = { loop_end_patch },
+    };
+
+
+    constexpr Patch<std::int32_t> printchr_patch = { .offset = 0x04 };
+    constexpr PatchableCode<sizeof(blobs::printchr), std::int32_t> printchr = {
+        .code = blobs::printchr,
+        .patches = { printchr_patch }
+    };
+
+    constexpr PatchableCode<sizeof(blobs::prologue)> prologue = {
+        .code = blobs::prologue,
+        .patches = {}
+    };
+
+    constexpr PatchableCode<sizeof(blobs::epilogue)> epilogue = {
+        .code = blobs::epilogue,
+        .patches = {}
+    };
+};
+
+template<std::size_t N, typename... Ps, std::size_t... Is>
+requires (Patchable<Ps> && ...)
+void _patch_blob(std::array<std::uint8_t, N>& tmp, const PatchableCode<N, Ps...>& t, std::index_sequence<Is...>, const std::type_identity_t<Ps>&... values) {
+    auto values_tuple = std::forward_as_tuple(values...);
+
+    ([&] {
+        auto const& patch = std::get<Is>(t.patches);
+        auto const& value = std::get<Is>(values_tuple);
+
+        if (patch.offset + sizeof(value) > N) {
+            throw std::out_of_range("patch out of range");
+        }
+
+        std::memcpy(tmp.data() + patch.offset,
+                    &value,
+                    sizeof(value));
+    }(), ...);
+}
+
+template<std::size_t N, typename... Ps>
+inline void add_blob_template(std::vector<std::uint8_t>& arr, const PatchableCode<N, Ps...>& t, std::type_identity_t<Ps>... values) {
+    std::array<std::uint8_t, N> tmp{};
+    std::memcpy(tmp.data(), t.code, N);
+
+    if constexpr (sizeof...(Ps) > 0) {
+        _patch_blob(tmp, t, std::index_sequence_for<Ps...>{}, values...);
+    }
+
+    arr.insert(arr.end(), tmp.begin(), tmp.end());
+}
+
+template<std::size_t N, typename... Ps>
+inline void add_blob_template(std::uint8_t*& arr, const PatchableCode<N, Ps...>& t, std::type_identity_t<Ps>... values) {
+    std::array<std::uint8_t, N> tmp{};
+    std::memcpy(tmp.data(), t.code, N);
+
+    if constexpr (sizeof...(Ps) > 0) {
+        _patch_blob(tmp, t, std::index_sequence_for<Ps...>{}, values...);
+    }
+
+    std::memcpy(arr, tmp.data(), N);
+    arr += tmp.size();
+}
+
+inline void add_move_args(std::uint8_t *&arr) {
+    add_blob_template(arr, templates::move_args);
+}
+
+inline void add_add(std::uint8_t *&arr, int64_t val) {
+    add_blob_template(arr, templates::add, val);
+}
+
+inline void add_move(std::uint8_t *&arr, uint64_t val) {
+    add_blob_template(arr, templates::move, val);
+}
+
+inline void add_move_back(std::uint8_t *&arr, uint64_t val) {
+    add_blob_template(arr, templates::move_back, val);
+}
+
+inline void add_print(std::uint8_t *&arr) {
+    add_blob_template(arr, templates::print);
+}
+
+inline void add_input(std::uint8_t *&arr) {
+    add_blob_template(arr, templates::input);
+}
+
+inline void add_loop_start(std::uint8_t *&arr, int32_t distance) {
+    add_blob_template(arr, templates::loop_start, distance);
+}
+
+inline void add_loop_end(std::uint8_t *&arr, int32_t distance) {
+    add_blob_template(arr, templates::loop_end, distance);
+}
+
+inline void add_prologue(std::uint8_t *&arr) {
+    add_blob_template(arr, templates::prologue);
+}
+
+inline void add_epilogue(std::uint8_t *&arr) {
+    add_blob_template(arr, templates::epilogue);
+}
