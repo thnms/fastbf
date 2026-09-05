@@ -11,6 +11,6 @@ section .text
 
     sub rcx, rax ; rcx가 0 미만이면 signed flag = 1
 
-    cmovc rcx, rdx ; if (sf) rcx = rdx
+    cmovc rcx, rdx ; rcx가 0 미만이면(signed flag가 1이면) rcx = rdx
 
     mov [rbx+30000], rcx ; cursor = rcx

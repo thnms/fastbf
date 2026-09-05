@@ -1,46 +1,27 @@
-// #define THREADED // Enable threaded (disable JIT)
+#include <cstddef>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
-// #define DEBUG_JIT // Prints everything
 
 #include <iostream>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <vector>
 #include <fstream>
 #include <filesystem>
 #include <array>
-#ifndef THREADED
+#include <cxxopts.hpp>
 #include "jit_func.hpp"
 #include "blob.hpp"
-#endif
 
-struct BrainfuckState;
-
-#ifdef THREADED
-struct FunctionCall {
-    void(*fn)(BrainfuckState&, std::int64_t);
-    std::int64_t arg;
-};
-#endif
+constexpr std::size_t jit_function_size = static_cast<const std::size_t>(64 * 1024 * 1024 * 5); // 5 MiB
+constexpr std::size_t memory_size = 30000;
 
 struct BrainfuckState {
-    std::array<std::uint8_t, 30000> memory{};
-    #ifdef THREADED
-    std::size_t pointer = 0; // 실행
-    #endif
+    std::array<std::uint8_t, memory_size> memory{};
     std::size_t cursor = 0; // 메모리
-
-    #ifdef THREADED
-    void run(std::vector<FunctionCall>& calls) {
-        while (pointer < calls.size()) {
-            FunctionCall call = calls[pointer];
-            call.fn(*this, call.arg);
-            pointer++;
-        }
-    }
-    #endif
 };
 
 struct BFInstruction {
@@ -48,34 +29,30 @@ struct BFInstruction {
     std::uint32_t length_or_distance;
 };
 
-int isBFChar(char a) {
-    return (a == '>' || a == '<' || a == '+' || a == '-' ||
-        a == '[' || a == ']' || a == '.' || a == ',' ||
-        a == '?');
+bool isBFChar(char chr) {
+    return (chr == '>' || chr == '<' || chr == '+' || chr == '-' ||
+        chr == '[' || chr == ']' || chr == '.' || chr == ',' ||
+        chr == '?');
 }
 
 void parse(std::istream& file, std::vector<BFInstruction> &program) {
-    std::vector<std::size_t> jump_stack;
+    // TODO: thnms - Remove patterns like >< and -+
 
-    char ch;
+    char charBuffer;
     char tmp;
-    while (file.get(ch)) {
-        if (!isBFChar(ch)) continue;
+    while (file.get(charBuffer)) {
+        if (!isBFChar(charBuffer)) { continue; }
 
         BFInstruction inst;
-        inst.opchar = ch;
+        inst.opchar = charBuffer;
         inst.length_or_distance = 1;
-        std::size_t i = program.size();
         
-        switch (ch) {
+        switch (charBuffer) {
             case '.':
             case ',':
+            case '[':
+            case ']':
             case '?': {
-                program.push_back(inst);
-                break;
-            }
-            case '[': {
-                jump_stack.push_back(i);
                 program.push_back(inst);
                 break;
             }
@@ -84,35 +61,19 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
             case '+':
             case '-': {
                 inst.length_or_distance = 1;
-                int found = 0;
+                bool found = false;
                 while (file.get(tmp)) {
-                if (!isBFChar(tmp)) continue;
-                if (tmp != ch) {
+                if (!isBFChar(tmp)) { continue; }
+                if (tmp != charBuffer) {
                     file.seekg(-1, std::ios::cur);
-                    found = 1;
+                    found = true;
                     break;
                 }
                 inst.length_or_distance++;
                 }
-                if (!found) file.seekg(-1, std::ios::cur);
+                if (!found) { file.seekg(-1, std::ios::cur); }
 
                 program.push_back(inst);
-                break;
-            }
-            case ']': {
-                if (jump_stack.empty()) {
-                    throw std::runtime_error(std::string("Syntax Error: Unmatched [ at instruction index ") + std::to_string(i));
-                }
-
-                std::size_t open_idx = jump_stack.back();
-                jump_stack.pop_back();
-
-                std::size_t close_idx = program.size();
-                program.push_back(inst);
-
-                std::uint32_t diff = close_idx - open_idx;
-                program[open_idx].length_or_distance = diff;
-                program[close_idx].length_or_distance = diff;
                 break;
             }
             default: {
@@ -122,110 +83,50 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
     }
 }
 
-#ifdef THREADED
-namespace bf_op {
-    using PutCharFunc = int(*)(int);
-    using GetCharFunc = int(*)();
-
-    void __attribute__((noinline)) add(BrainfuckState& state, std::int64_t amount) {
-        state.memory.data()[state.cursor] += amount;
-    }
-
-    void __attribute__((noinline)) move(BrainfuckState& state, std::int64_t amount) {
-        std::int64_t new_cursor = static_cast<std::int64_t>(state.cursor) + amount;
-        new_cursor = (new_cursor % 30000 + 30000) % 30000;
-        state.cursor = static_cast<std::size_t>(new_cursor);
-    }
-
-    void __attribute__((noinline)) print(BrainfuckState& state, std::int64_t putfn) {
-        reinterpret_cast<PutCharFunc>(putfn)(state.memory.data()[state.cursor]);
-    }
-
-    void __attribute__((noinline)) input(BrainfuckState& state, std::int64_t getfn) {
-        state.memory.data()[state.cursor] = reinterpret_cast<GetCharFunc>(getfn)();
-    }
-
-    void __attribute__((noinline)) loop_start(BrainfuckState& state, std::int64_t arg) {
-        if (state.memory.data()[state.cursor] == 0) state.pointer = arg - 1;
-    }
-
-    void __attribute__((noinline)) loop_end(BrainfuckState& state, std::int64_t arg) {
-        if (state.memory.data()[state.cursor] != 0) state.pointer = arg - 1;
-    }
-}
-
-std::vector<FunctionCall> to_call_list(std::vector<BFInstruction> &program) {
-    std::vector<FunctionCall> call_list{};
-    std::stack<std::size_t> loop_stack{};
-
-    for (BFInstruction inst : program) {
-        size_t current_idx = call_list.size();
-
-        switch (inst.opchar) {
-            case '+': call_list.push_back({ bf_op::add, inst.length_or_distance }); break;
-            case '-': call_list.push_back({ bf_op::add, -inst.length_or_distance }); break;
-            case '>': call_list.push_back({ bf_op::move, inst.length_or_distance }); break;
-            case '<': call_list.push_back({ bf_op::move, -inst.length_or_distance }); break;
-            case '.': call_list.push_back({ bf_op::print, reinterpret_cast<std::int64_t>(&putchar) }); break;
-            case ',': call_list.push_back({ bf_op::input, reinterpret_cast<std::int64_t>(&getchar) }); break;
-            case '[': {
-                call_list.push_back({ bf_op::loop_start, 0 });
-                loop_stack.push(current_idx);
-                break;
-            }
-            case ']': {
-                if (loop_stack.empty()) throw std::runtime_error("Syntax Error: Unmatched ']'");
-                std::int32_t idx = static_cast<std::int32_t>(loop_stack.top());
-                call_list.push_back({ bf_op::loop_end, idx+1 });
-                call_list[idx].arg = current_idx+1;
-                loop_stack.pop();
-                break;
-            }
-        }
-    }
-    return call_list;
-}
-#else
-std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program) {
+std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bool no_pro_epillogue = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
 
-    add_prologue(content);
-    add_move_args(content);
+    if (!no_pro_epillogue) {
+        blob::add_prologue(content);
+        blob::add_move_args(content);
+    }
 
     for (auto& inst : program) {
         switch (inst.opchar) {
             case '+':
             case '-': {
                 int64_t amount = (inst.opchar == '+') ? inst.length_or_distance : -static_cast<int64_t>(inst.length_or_distance);
-                add_add(content, amount);
+                blob::add_add(content, amount);
                 break;
             }
 
             case '>': {
-                add_move(content, inst.length_or_distance);
+                blob::add_move(content, inst.length_or_distance);
                 break;
             }
 
             case '<': {
-                add_move_back(content, inst.length_or_distance);
+                blob::add_move_back(content, inst.length_or_distance);
                 break;
             }
 
             case '.': {
-                add_print(content);
+                if (!no_output) {
+                    blob::add_print(content);
+                }
                 break;
             }
 
             case ',': {
-                add_input(content);
+                blob::add_input(content);
                 break;
             }
 
             case '[': {
                 loop_stack.push_back(content - jfn.content);
                 // 임시 값
-                add_loop_start(content, 0);
+                blob::add_loop_start(content, 0);
                 break;
             }
 
@@ -234,99 +135,118 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program) {
                     throw std::runtime_error("Mismatched bracket");
                 }
 
-                #ifdef DEBUG_JIT
-                for (std::size_t s : loop_stack) {
-                    std::printf("%zu ", s);
-                }
-                std::printf("\n");
-                #endif
-
                 std::size_t open_idx = loop_stack.back();
                 loop_stack.pop_back();
 
                 std::size_t close_start_idx = content - jfn.content;
 
-                std::size_t d = close_start_idx - open_idx; // distance
-                std::int32_t fw_d = d; // forward
-                std::int32_t bw_d = -d; // back
+                std::size_t distance = close_start_idx - open_idx; // distance
+                std::int32_t fw_d = distance; // forward
+                std::int32_t bw_d = -distance; // back
 
-                std::uint8_t *patch_ptr = jfn.content + open_idx + templates::loop_start_patch.offset;
+                std::uint8_t *patch_ptr = jfn.content + open_idx + blob::templates::loop_start_patch.offset;
                 memcpy(patch_ptr, &fw_d, 4);
 
-                add_loop_end(content, bw_d);
+                blob::add_loop_end(content, bw_d);
                 break;
             }
+
+            default: {} // does nothing cuz it is comment in brainfuck
         }
     }
 
-    add_epilogue(content);
+    if (!no_pro_epillogue) { blob::add_epilogue(content); }
 
     return content - jfn.content;
 }
+
+enum class OSType : std::uint8_t {
+    Unknown,
+    WindowsNT,
+    Unix // including Unix like
+};
+
+#if defined(_WIN32) || defined(_WIN64)
+    constexpr OSType current_os = OSType::WindowsNT;
+#elif defined(__unix__) || defined(__unix) || (defined(__APPLE__) && defined(__MACH__))
+    constexpr OSType current_os = OSType::Unix;
+#else
+    constexpr OSType current_os = OSType::Unknown;
 #endif
+
+static_assert(current_os != OSType::Unknown, "지원되지 않는 OS에서 컴파일을 시도했습니다.");
 
 void dummy() {} // Some empty function
 
-int main(int argc, char *argv[]) {
-    if (argc < 2) {
-        std::cout << "Too few arguments" << std::endl;
-        return 1;
-    }
+constexpr std::uint8_t aot_prologue[] = { // NOLINT(modernize-avoid-c-arrays)
+    #embed "../aot_asm/aot_prologue.asm"
+};
 
-    std::string path_str(argv[1]);
-    std::filesystem::path src_path(path_str);
+constexpr std::uint8_t aot_epilogue[] = { // NOLINT(modernize-avoid-c-arrays)
+    #embed "../aot_asm/aot_epilogue.asm"
+};
+
+int main(int argc, char *argv[]) {
+    cxxopts::Options options("fastbf", "Simple JIT Interpreter for Brainfuck");
+    options.add_options()
+        ("f,file", "Brainfuck program file to run", cxxopts::value<std::string>())
+        ("q,no-output", "No output (ignores '.' (print), but does not ignore ',' (input))")
+        ("c,compile", "Compiles program (AOT Compiling) and saves file as specified name. This works by adding some prefixes.",
+            cxxopts::value<std::string>()
+                ->implicit_value(current_os == OSType::Unix ? "a" : "a.exe")
+        )
+        ("k,keep-tmp", "Keep temporary files");
+    options.parse_positional({ "file" });
+
+    auto parsed_args = options.parse(argc, argv);
+
+    std::optional<std::string> compile_output_name = parsed_args["compile"].as_optional<std::string>();
+
+    std::filesystem::path src_path(parsed_args["file"].as<std::string>());
     std::ifstream file(src_path, std::ios::binary);
 
     if (!file.good()) {
-        std::cout << "File not found" << std::endl;
+        std::cout << "File not found" << "\n";
         return 1;
     }
-
-    std::vector<BFInstruction> program{};
-    parse(file, program);
-
-    #ifdef DEBUG_JIT
-    std::cout << "=== struct offsets ===" << std::endl;
-    std::cout << "memory: " << offsetof(BrainfuckState, memory) << std::endl;
-    std::cout << "cursor: " << offsetof(BrainfuckState, cursor) << std::endl;
-    std::cout << "==================================================" << std::endl;
-    #endif
-
-    BrainfuckState state;
-    #if defined(THREADED) && !defined(DEBUG_JIT_FUNC)
-    std::vector<FunctionCall> calls = to_call_list(program);
-    state.run(calls);
-    std::fflush(stdout);
-    #else
-    JitFunction jfn(64 * 1024 * 1024 * 5); // 1 MiB
-
-    #ifdef DEBUG_JIT
-    std::uint64_t len =
-    #endif
-    write_bf(jfn, program);
-
+    JitFunction jfn(jit_function_size); // 5 MiB
+    std::size_t len;
+    {
+        std::vector<BFInstruction> program{};
+        parse(file, program);
+        len = write_bf(jfn, program, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
+    }
     jfn.end();
 
-    #ifdef DEBUG_JIT
-    std::ofstream f("dump.bin");
-    if (!f.good()) throw std::runtime_error("Cannot open dump file");
+    if (compile_output_name.has_value()) {
+        std::ofstream out(".temp.s"); // TODO: thnms - do something when file exists
 
-    for (std::uint64_t i = 0; i < len; i++) {
-        std::printf("0x%02hhX ", jfn[i]);
-        if (i % 20 == 0) {
-            std::printf("\n");
+        out << aot_prologue;
+        std::uint8_t *content_end = jfn.content + len;
+        for (std::uint8_t *ptr = jfn.content; ptr < content_end; ptr++) {
+            out << static_cast<int>(*ptr);
+            if (ptr != content_end-1) { out << ", "; }
         }
-        f << jfn[i];
+        out << '\n' << aot_epilogue;
+        out.close();
+
+        // TODO: thnms - Error handling for std::system (if std::system return value is not 0)
+        std::system(("nasm -f " + std::string(current_os == OSType::WindowsNT ? "win64" : "elf64") + " .temp.s -o .temp.o").c_str());
+        if constexpr (current_os == OSType::WindowsNT) {
+            std::system(("clang .temp.o -target x86_64-w64-windows-gnu -o " + *compile_output_name + " -lucrt").c_str());
+        } else {
+            std::system(("clang .temp.o -target x86_64-unknown-linux-gnu -o " + *compile_output_name + " -lc").c_str());
+        }
+        if (!parsed_args["keep-tmp"].as<bool>()) {
+            std::filesystem::remove(".temp.s");
+            std::filesystem::remove(".temp.o");
+        }
+    } else {
+        BrainfuckState state;
+        std::int64_t putchar_addr;
+        putchar_addr = reinterpret_cast<std::int64_t>(&putchar);
+        jfn.call(&state, putchar_addr, reinterpret_cast<std::int64_t>(&getchar));
     }
-    f.close();
-    std::printf("\n");
-
-    std::printf("state=%p\n", &state);
-    std::printf("rbx expected=%p\n", &state);
-    #endif
-
-    jfn.call(&state, reinterpret_cast<std::int64_t>(&putchar), reinterpret_cast<std::int64_t>(&getchar));
-    #endif
 
     return 0;
 }

@@ -36,13 +36,15 @@ class JitFunction {
     public:
     unsigned char *content = nullptr;
 
-    JitFunction(std::size_t size = 4096) {
+    explicit JitFunction(std::size_t size = 4096) { // NOLINT(readability-magic-numbers)
         this->size = size;
         reallocate();
     }
 
-    ~JitFunction() {
-        free();
+    ~JitFunction() { // NOLINT(bugprone-exception-escape)
+        if (!is_freed()) {
+            free();
+        }
     }
 
     JitFunction(JitFunction&& other) noexcept : content(other.content), size(other.size), page_executable(other.page_executable) {
@@ -51,9 +53,11 @@ class JitFunction {
         other.page_executable = false;
     }
 
-    JitFunction& operator=(JitFunction&& other) noexcept {
+    auto operator=(JitFunction&& other) noexcept -> JitFunction& { // NOLINT(bugprone-exception-escape)
         if (this != &other) {
-            free();
+            if (!is_freed()) {
+                free();
+            }
             content = other.content;
             size = other.size;
             page_executable = other.page_executable;
@@ -72,28 +76,37 @@ class JitFunction {
      * Reallocate memory. Clears content. Makes JIT function writable.
      */
     void reallocate() {
-        if (content != nullptr) free();
+        if (content != nullptr) {
+            free();
+        }
         content = allocate_memory();
         page_executable = false;
     }
 
-    std::size_t get_size() {
+    [[nodiscard]] auto get_size() const -> std::size_t {
         return size;
     }
 
-    bool is_executable() {
+    [[nodiscard]] auto is_executable() const -> bool {
         return page_executable;
     }
 
     void begin() {
-        if (content == nullptr) throw NoContentError("Can't make freed JIT function writable.");
-        if (page_executable) return;
-
+        if (content == nullptr) {
+            throw NoContentError("Can't make freed JIT function writable.");
+        }
+        if (page_executable) {
+            return;
+        }
         make_writable();
     }
 
+    [[nodiscard]] auto is_freed() const -> bool { return content == nullptr; }
+
     void free() {
-        if (content == nullptr) throw NoContentError("Can't free freed JIT function again.");
+        if (content == nullptr) {
+            throw NoContentError("Can't free freed JIT function again.");
+        }
         #ifdef _WIN32
         VirtualFree(content, 0, MEM_RELEASE);
         #else
@@ -105,25 +118,20 @@ class JitFunction {
 
     template<typename R = void, typename... Args>
     R call(Args... args) {
-        if (content == nullptr) throw NoContentError("Can't call freed JIT function.");
-        if (!page_executable) throw NotExecutableError("This JIT function is not executable.");
+        if (content == nullptr) { throw NoContentError("Can't call freed JIT function."); }
+        if (!page_executable) { throw NotExecutableError("This JIT function is not executable."); }
 
         using FuncPtr = R(*)(Args...);
         return reinterpret_cast<FuncPtr>(content)(args...);
     }
 
-    std::uint8_t &operator[](std::size_t index) {
-        if (content == nullptr) throw NoContentError("Can't get content of freed JIT function.");
-        return content[index];
-    }
-
-    const std::uint8_t &operator[](std::size_t index) const {
-        if (content == nullptr) throw NoContentError("Can't get content of freed JIT function.");
+    std::uint8_t &operator[](std::size_t index) const {
+        if (content == nullptr) { throw NoContentError("Can't get content of freed JIT function."); }
         return content[index];
     }
 
     void end() {
-        if (content == nullptr) throw NoContentError("Can't make freed JIT function executable.");
+        if (content == nullptr) { throw NoContentError("Can't make freed JIT function executable."); }
         make_executable();
     }
 
@@ -131,7 +139,7 @@ class JitFunction {
     std::size_t size;
     bool page_executable = false;
 
-    unsigned char *allocate_memory() {
+    [[nodiscard]] std::uint8_t *allocate_memory() const {
         void* buffer = nullptr;
         #ifdef _WIN32
         buffer = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -171,37 +179,37 @@ class JitFunction {
     static constexpr std::uint8_t PROTECT_WRITE   = 1 << 1;
     static constexpr std::uint8_t PROTECT_EXECUTE = 1 << 2;
 
-    void set_protection(std::uint8_t protect) {
-        if ((protect & PROTECT_WRITE) && (protect & PROTECT_EXECUTE)) {
+    void set_protection(std::uint8_t newProtect) {
+        if ((newProtect & PROTECT_WRITE) && (newProtect & PROTECT_EXECUTE)) {
             throw InvalidValueError("Security violation: Cannot set memory to be both writable and executable.");
         }
 
         #ifdef _WIN32
-        unsigned long p = PAGE_NOACCESS;
+        std::uint32_t newNtProtecct = PAGE_NOACCESS;
 
-        bool r = protect & PROTECT_READ;
-        bool w = protect & PROTECT_WRITE;
-        bool x = protect & PROTECT_EXECUTE;
+        bool r = newProtect & PROTECT_READ;
+        bool w = newProtect & PROTECT_WRITE;
+        bool x = newProtect & PROTECT_EXECUTE;
 
         if (x) {
-            if (w)      p = PAGE_EXECUTE_READWRITE;
-            else if (r) p = PAGE_EXECUTE_READ;
-            else        p = PAGE_EXECUTE;
+            if (w) { newNtProtecct = PAGE_EXECUTE_READWRITE; }
+            else if (r) { newNtProtecct = PAGE_EXECUTE_READ; }
+            else { newNtProtecct = PAGE_EXECUTE; }
         } else {
-            if (w)      p = PAGE_READWRITE;
-            else if (r) p = PAGE_READONLY;
-            else        p = PAGE_NOACCESS;
+            if (w) { newNtProtecct = PAGE_READWRITE; }
+            else if (r) { newNtProtecct = PAGE_READONLY; }
+            else { newNtProtecct = PAGE_NOACCESS; }
         }
 
         DWORD oldProtect;
-        if (VirtualProtect(content, size, p, &oldProtect) == 0) {
+        if (VirtualProtect(content, size, newNtProtecct, &oldProtect) == 0) {
             throw std::runtime_error("Unknown error when setting protection of JIT function");
         }
         #else
         int p = 0;
-        if (protect & PROTECT_READ) p |= PROT_READ;
-        if (protect & PROTECT_WRITE) p |= PROT_WRITE;
-        if (protect & PROTECT_EXECUTE) p |= PROT_EXEC;
+        if (newProtect & PROTECT_READ) { p |= PROT_READ; }
+        if (newProtect & PROTECT_WRITE) { p |= PROT_WRITE; }
+        if (newProtect & PROTECT_EXECUTE) { p |= PROT_EXEC; }
 
         uintptr_t addr = reinterpret_cast<uintptr_t>(content);
         size_t pagesize = sysconf(_SC_PAGESIZE);
@@ -213,10 +221,10 @@ class JitFunction {
         }
         #endif
 
-        page_executable = protect & PROTECT_EXECUTE;
+        page_executable = newProtect & PROTECT_EXECUTE;
     }
 
-    void flush_content() {
+    void flush_content() const {
         #ifdef _WIN32
         FlushInstructionCache(GetCurrentProcess(), content, size);
         #elif defined(__GNUC__) || defined(__clang__)
