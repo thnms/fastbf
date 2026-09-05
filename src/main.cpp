@@ -30,7 +30,7 @@ struct BFInstruction {
     Custom opchars:
     r: reset (현재 cell을 0으로 만듬)
     */
-    std::uint32_t length_or_distance;
+    std::uint32_t length_or_distance = 0;
 };
 
 bool isBFChar(char chr) {
