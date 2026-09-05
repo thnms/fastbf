@@ -23,55 +23,59 @@ namespace blob {
     };
 
     namespace blobs {
-        constexpr std::uint8_t add[] = {
+        constexpr std::uint8_t add[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/add.bin"
         };
 
-        constexpr std::uint8_t move[] = {
+        constexpr std::uint8_t move[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/move.bin"
         };
 
-        constexpr std::uint8_t move_back[] = {
+        constexpr std::uint8_t move_back[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/move_back.bin"
         };
 
-        constexpr std::uint8_t print[] = {
+        constexpr std::uint8_t print[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/print.bin"
         };
 
-        constexpr std::uint8_t input[] = {
+        constexpr std::uint8_t input[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/input.bin"
         };
 
-        constexpr std::uint8_t loop_start[] = {
+        constexpr std::uint8_t loop_start[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/loop_start.bin"
         };
 
-        constexpr std::uint8_t loop_end[] = {
+        constexpr std::uint8_t loop_end[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/loop_end.bin"
         };
 
-        constexpr std::uint8_t move_args[] = {
+        constexpr std::uint8_t move_args[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/movargs.bin"
         };
 
-        constexpr std::uint8_t printchr[] = {
+        constexpr std::uint8_t printchr[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/printchr.bin"
         };
 
-        constexpr std::uint8_t prologue[] = {
+        constexpr std::uint8_t prologue[] = { // NOLINT(modernize-avoid-c-arrays)
             0x53,                               // push rbx
             0x41, 0x54,                     // push r12
             0x41, 0x55,                     // push r13
             0x48, 0x83, 0xEC, 0x20  // sub rsp, 0x20
         };
 
-        constexpr uint8_t epilogue[] = {
+        constexpr std::uint8_t epilogue[] = { // NOLINT(modernize-avoid-c-arrays)
             0x48, 0x83, 0xC4, 0x20, // add rsp, 0x20
             0x41, 0x5D,                     // pop r13
             0x41, 0x5C,                     // pop r12
             0x5B,                               // pop rbx
             0xC3                                // ret
+        };
+
+        constexpr std::uint8_t reset_cell[] = { // NOLINT(modernize-avoid-c-arrays)
+            #embed "../blobs/reset_cell.bin"
         };
     }; // namespace blobs
 
@@ -136,6 +140,11 @@ namespace blob {
         constexpr PatchableCode<sizeof(blobs::epilogue)> epilogue = {
             .code = blobs::epilogue,
             .patches = {}
+        };
+
+        constexpr PatchableCode<sizeof(blobs::reset_cell)> reset_cell = {
+            .code = blobs::reset_cell,
+            .patches  = {}
         };
     }; // namespace templates
 
@@ -223,5 +232,9 @@ namespace blob {
 
     inline void add_epilogue(std::uint8_t *&arr) {
         addBlobTemplate(arr, templates::epilogue);
+    }
+
+    inline void add_reset_cell(std::uint8_t *&arr) {
+        addBlobTemplate(arr, templates::reset_cell);
     }
 }  // namespace blob

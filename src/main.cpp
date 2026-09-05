@@ -26,6 +26,10 @@ struct BrainfuckState {
 
 struct BFInstruction {
     char opchar;
+    /*
+    Custom opchars:
+    r: reset (현재 cell을 0으로 만듬)
+    */
     std::uint32_t length_or_distance;
 };
 
@@ -37,6 +41,7 @@ bool isBFChar(char chr) {
 
 void parse(std::istream& file, std::vector<BFInstruction> &program) {
     // TODO: thnms - Remove patterns like >< and -+
+    // TODO: thnms - Use custom opchar 'r'
 
     char charBuffer;
     char tmp;
@@ -148,6 +153,11 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
                 memcpy(patch_ptr, &fw_d, 4);
 
                 blob::add_loop_end(content, bw_d);
+                break;
+            }
+
+            case 'r': {
+                blob::add_reset_cell(content);
                 break;
             }
 
