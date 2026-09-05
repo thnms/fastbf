@@ -92,7 +92,7 @@ namespace templates {
         .patches = { move_patch },
     };
 
-    constexpr Patch<std::uint64_t> move_back_patch = { .offset = 0x12 };
+    constexpr Patch<std::uint64_t> move_back_patch = { .offset = 0x02 };
     constexpr PatchableCode<sizeof(blobs::move_back), std::uint64_t> move_back = {
         .code = blobs::move_back,
         .patches = { move_back_patch },
@@ -121,7 +121,7 @@ namespace templates {
     };
 
 
-    constexpr Patch<std::int32_t> printchr_patch = { .offset = 0x04 };
+    constexpr Patch<std::int32_t> printchr_patch = { .offset = 0x01 };
     constexpr PatchableCode<sizeof(blobs::printchr), std::int32_t> printchr = {
         .code = blobs::printchr,
         .patches = { printchr_patch }

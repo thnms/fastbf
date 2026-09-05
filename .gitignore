@@ -1,6 +1,7 @@
 # Xmake cache
 .xmake/
 build/
+blobs/
 
 # MacOS Cache
 .DS_Store

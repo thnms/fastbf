@@ -265,6 +265,8 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program) {
 }
 #endif
 
+void dummy() {} // Some empty function
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         std::cout << "Too few arguments" << std::endl;

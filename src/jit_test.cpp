@@ -6,13 +6,17 @@
 
 int main() {
     std::vector<std::uint8_t> tmp;
-    add_blob_template(tmp, templates::printchr, 'a');
-    for (std::uint8_t e : tmp) {
-        std::printf("0x%X ", e);
-    }
-
     JitFunction func;
-    memcpy(func.content, tmp.data(), func.get_size());
+    std::uint8_t *content = func.content;
+    add_move_args(content);
+    add_blob_template(content, templates::printchr, 'a');
+    add_blob_template(content, templates::printchr, 'b');
+    *content = 0xC3;
+    content++;
+
+    for (std::uint8_t *c=func.content; c < content; c++) {
+        std::printf("0x%02X ", static_cast<unsigned int>(*c));
+    }
     func.end();
-    func.call(std::putchar);
+    func.call(0, std::putchar, std::getchar); // nullptr은 주소 mock
 }

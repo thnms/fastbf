@@ -8,4 +8,4 @@ CompileFlags:
     - -std=c++23
     - -Wno-c23-extensions
     - -Wall
-    - --embed-dir=${workspaceFolder}
+    - --embed-dir=.

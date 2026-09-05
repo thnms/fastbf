@@ -1,0 +1,11 @@
+[
+{
+  "directory": "C:\\Users\\a\\Documents\\GitHub\\fastbf",
+  "arguments": ["C:\\msys64\\clang64\\bin\\clang++.exe", "-c", "-Qunused-arguments", "-m64", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-O3", "-std=c++23", "-DNDEBUG", "-o", "build\\.objs\\jittest\\mingw\\x86_64\\release\\src\\jit_test.cpp.obj", "src\\jit_test.cpp"],
+  "file": "src\\jit_test.cpp"
+},
+{
+  "directory": "C:\\Users\\a\\Documents\\GitHub\\fastbf",
+  "arguments": ["C:\\msys64\\clang64\\bin\\clang++.exe", "-c", "-Qunused-arguments", "-m64", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-O3", "-std=c++23", "-DNDEBUG", "-o", "build\\.objs\\fastbf\\mingw\\x86_64\\release\\src\\main.cpp.obj", "src\\main.cpp"],
+  "file": "src\\main.cpp"
+}]

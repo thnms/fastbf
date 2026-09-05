@@ -1,12 +1,23 @@
 add_rules("mode.debug", "mode.release")
 
+add_requires("cxxopts")
+
 target("fastbf")
     set_kind("binary")
     set_languages("c23", "c++23")
-    set_toolchains("gcc")
+    set_toolchains("clang")
     set_optimize("fastest")
 
+    add_packages("cxxopts")
     add_files("src/main.cpp")
+
+target("jittest")
+    set_kind("binary")
+    set_languages("c23", "c++23")
+    set_toolchains("clang")
+    set_optimize("fastest")
+
+    add_files("src/jit_test.cpp")
 
 --
 -- If you want to known more usage about xmake, please see https://xmake.io
