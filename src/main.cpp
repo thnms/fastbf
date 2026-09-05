@@ -55,12 +55,27 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
         switch (charBuffer) {
             case '.':
             case ',':
-            case '[':
-            case ']':
             case '?': {
                 program.push_back(inst);
                 break;
             }
+
+            case '[': {
+                std::streampos pos = file.tellg();
+                if (file.get(tmp) && tmp == '-' && file.get(tmp) && tmp == '+' && file.get(tmp) && tmp == ']') {
+                    inst.opchar = 'r';
+                } else {
+                    file.clear();
+                    file.seekg(pos);
+                }
+                program.push_back(inst);
+                break;
+            }
+            case ']': {
+                program.push_back(inst);
+                break;
+            }
+
             case '>':
             case '<':
             case '+':
