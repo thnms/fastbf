@@ -215,7 +215,7 @@ int main(int argc, char *argv[]) {
     options.add_options()
         ("f,file", "Brainfuck program file to run", cxxopts::value<std::string>())
         ("q,no-output", "No output (ignores '.' (print), but does not ignore ',' (input))")
-        ("c,compile", "Compiles program (AOT Compiling) and saves file as specified name. This works by adding some prefixes.",
+        ("c,compile", "Compiles program and saves executable at specified path.",
             cxxopts::value<std::string>()
                 ->implicit_value(current_os == OSType::Unix ? "a" : "a.exe")
         )
