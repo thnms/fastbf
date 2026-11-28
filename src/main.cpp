@@ -41,7 +41,6 @@ bool isBFChar(char chr) {
 
 void parse(std::istream& file, std::vector<BFInstruction> &program) {
     // TODO: thnms - Remove patterns like >< and -+
-    // TODO: thnms - Use custom opchar 'r'
 
     char charBuffer;
     char tmp;
