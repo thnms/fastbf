@@ -28,7 +28,7 @@ struct BFInstruction {
     char opchar;
     /*
     Custom opchars:
-    r: reset (현재 cell을 0으로 만듬)
+    r: reset (현재 cell을 0으로 만듦)
     */
     std::uint32_t length_or_distance = 0;
 };
