@@ -2,14 +2,10 @@ BITS 64
 section .data
     ; nothing
 section .text
-    mov rax, 0xfffffffefffffffe ; (placeholder)
-    mov rcx, r14 ; rcx = cursor
-    add rcx, rax ; rcx += (placeholder)
+    add r14d, 0x12345678     ; r14 = (cursor + shift)
+    lea rdx, [r14 - 30000]    ; rdx = r14 - 30000
+    cmp r14d, 30000
+    cmovae r14d, edx          ; if (r14 >= 30000) r14 = rdx
 
-    mov rdx, rcx ; rdx = rcx
-    sub rdx, 30000 ; rdx -= 30000
-
-    cmp rcx, 30000 ; rcx가 30000 미만이면 signed flag = 1
-    cmovae rcx, rdx ; if (!sf) rcx = rdx
-
-    mov r14, rcx ; cursor = rcx
+; cursor += (placeholder)
+; if (cursor > 30000) cursor -= 30000 // while (cursor > 30000) cursor -= 30000

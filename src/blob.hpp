@@ -88,20 +88,20 @@ namespace blob {
             .patches = {},
         };
 
-        constexpr Patch<std::int64_t> add_patch = { .offset = 0x02 };
-        constexpr PatchableCode<sizeof(blobs::add), std::int64_t> add = {
+        constexpr Patch<std::int8_t> add_patch = { .offset = 0x04 };
+        constexpr PatchableCode<sizeof(blobs::add), std::int8_t> add = {
             .code = blobs::add,
             .patches = { add_patch },
         };
 
-        constexpr Patch<std::uint64_t> move_patch = { .offset = 0x02 };
-        constexpr PatchableCode<sizeof(blobs::move), std::uint64_t> move = {
+        constexpr Patch<std::uint32_t> move_patch = { .offset = 0x03 };
+        constexpr PatchableCode<sizeof(blobs::move), std::uint32_t> move = {
             .code = blobs::move,
             .patches = { move_patch },
         };
 
-        constexpr Patch<std::uint64_t> move_back_patch = { .offset = 0x02 };
-        constexpr PatchableCode<sizeof(blobs::move_back), std::uint64_t> move_back = {
+        constexpr Patch<std::uint32_t> move_back_patch = { .offset = 0x03 };
+        constexpr PatchableCode<sizeof(blobs::move_back), std::uint32_t> move_back = {
             .code = blobs::move_back,
             .patches = { move_back_patch },
         };
@@ -201,15 +201,15 @@ namespace blob {
         addBlobTemplate(arr, templates::move_args);
     }
 
-    inline void add_add(std::uint8_t *&arr, int64_t val) {
+    inline void add_add(std::uint8_t *&arr, int8_t val) {
         addBlobTemplate(arr, templates::add, val);
     }
 
-    inline void add_move(std::uint8_t *&arr, uint64_t val) {
+    inline void add_move(std::uint8_t *&arr, uint32_t val) {
         addBlobTemplate(arr, templates::move, val);
     }
 
-    inline void add_move_back(std::uint8_t *&arr, uint64_t val) {
+    inline void add_move_back(std::uint8_t *&arr, uint32_t val) {
         addBlobTemplate(arr, templates::move_back, val);
     }
 
