@@ -237,7 +237,12 @@ int main(int argc, char *argv[]) {
     std::size_t len;
     {
         std::vector<BFInstruction> program{};
-        parse(file, program);
+        try {
+            parse(file, program);
+        } catch (std::runtime_error &e) {
+            std::cout << "파싱 에러: " << e.what() << std::endl;
+            return 1;
+        }
         len = write_bf(jfn, program, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
     }
     jfn.end();
