@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -111,10 +112,15 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
     }
 
     for (auto& inst : program) {
-        switch (inst.opchar) {
+        switch (inst.opchar) { // NOLINT(bugprone-switch-missing-default-case)
             case '+':
             case '-': {
-                int64_t amount = (inst.opchar == '+') ? inst.length_or_distance : -static_cast<int64_t>(inst.length_or_distance);
+                std::int8_t amount;
+                if (inst.opchar == '+') {
+                    amount = static_cast<std::int8_t>(inst.length_or_distance);
+                } else {
+                    amount = static_cast<std::int8_t>(-inst.length_or_distance);
+                }
                 blob::add_add(content, amount);
                 break;
             }
@@ -150,15 +156,18 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
 
             case ']': {
                 if (loop_stack.empty()) {
-                    throw std::runtime_error("Mismatched bracket");
+                    throw std::runtime_error("일치하는 대괄호가 없습니다.");
                 }
 
                 std::size_t open_idx = loop_stack.back();
                 loop_stack.pop_back();
 
-                std::size_t close_start_idx = content - jfn.content;
+                std::size_t raw_distance = content - jfn.content - open_idx;
+                if (raw_distance > std::numeric_limits<std::int32_t>::max()) {
+                    throw std::runtime_error("대괄호 사이의 거리가 너무 멉니다."); // TODO: thnms - improve this
+                }
 
-                std::size_t distance = close_start_idx - open_idx; // distance
+                auto distance = static_cast<std::int32_t>(raw_distance); // distance
                 std::int32_t fw_d = distance; // forward
                 std::int32_t bw_d = -distance; // back
 
@@ -173,8 +182,6 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
                 blob::add_reset_cell(content);
                 break;
             }
-
-            default: {} // does nothing cuz it is comment in brainfuck
         }
     }
 
@@ -238,11 +245,11 @@ int main(int argc, char *argv[]) {
         std::vector<BFInstruction> program{};
         try {
             parse(file, program);
+            len = write_bf(jfn, program, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
             std::cout << "파싱 에러: " << e.what() << std::endl;
             return 1;
         }
-        len = write_bf(jfn, program, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
     }
     jfn.end();
 
@@ -274,7 +281,7 @@ int main(int argc, char *argv[]) {
         BrainfuckState state;
         std::int64_t putchar_addr;
         putchar_addr = reinterpret_cast<std::int64_t>(&putchar);
-        jfn.call(&state, putchar_addr, reinterpret_cast<std::int64_t>(&getchar));
+        jfn.call(&state, putchar_addr, reinterpret_cast<std::int64_t>(&getchar)); // NOLINT
     }
 
     return 0;
