@@ -3,7 +3,7 @@ section .data
     ; nothing
 section .text
     mov rax, 0xfffffffefffffffe ; (placeholder)
-    mov rcx, [rbx+30000] ; rcx = cursor
+    mov rcx, r14 ; rcx = cursor
 
     mov rdx, rcx ; rdx = rcx
     add rdx, 30000 ; rdx -= 30000
@@ -13,4 +13,4 @@ section .text
 
     cmovc rcx, rdx ; rcx가 0 미만이면(signed flag가 1이면) rcx = rdx
 
-    mov [rbx+30000], rcx ; cursor = rcx
+    mov r14, rcx ; cursor = rcx

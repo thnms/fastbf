@@ -4,6 +4,6 @@ section .data
 section .text
     mov rax, 0xfffffffefffffffe
     mov rcx, rbx
-    add rcx, [rbx+30000]
+    add rcx, r14
     
     add byte [rcx], al

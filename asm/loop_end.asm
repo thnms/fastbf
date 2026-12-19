@@ -3,7 +3,7 @@ section .data
     ; nothing
 section .text
     mov rcx, rbx
-    add rcx, [rbx+30000]
+    add rcx, r14
     movzx rax, byte [rcx]
     test rax, rax
     db 0x0F, 0x85

@@ -3,7 +3,7 @@ section .data
     ; nothing
 section .text
     mov rax, 0xfffffffefffffffe ; (placeholder)
-    mov rcx, [rbx+30000] ; rcx = cursor
+    mov rcx, r14 ; rcx = cursor
     add rcx, rax ; rcx += (placeholder)
 
     mov rdx, rcx ; rdx = rcx
@@ -12,4 +12,4 @@ section .text
     cmp rcx, 30000 ; rcx가 30000 미만이면 signed flag = 1
     cmovae rcx, rdx ; if (!sf) rcx = rdx
 
-    mov [rbx+30000], rcx ; cursor = rcx
+    mov r14, rcx ; cursor = rcx

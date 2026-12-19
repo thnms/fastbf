@@ -21,7 +21,6 @@ constexpr std::size_t memory_size = 30000;
 
 struct BrainfuckState {
     std::array<std::uint8_t, memory_size> memory{};
-    std::size_t cursor = 0; // 메모리
 };
 
 struct BFInstruction {
@@ -260,6 +259,7 @@ int main(int argc, char *argv[]) {
         out.close();
 
         // TODO: thnms - Error handling for std::system (if std::system return value is not 0)
+        // TODO: thnms - Remove std::system (Uses system shell so it can break on some platforms)
         std::system(("nasm -f " + std::string(current_os == OSType::WindowsNT ? "win64" : "elf64") + " .temp.s -o .temp.o").c_str());
         if constexpr (current_os == OSType::WindowsNT) {
             std::system(("clang .temp.o -target x86_64-w64-windows-gnu -o " + *compile_output_name + " -lucrt").c_str());

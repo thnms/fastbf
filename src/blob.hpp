@@ -63,15 +63,18 @@ namespace blob {
             0x53,                               // push rbx
             0x41, 0x54,                     // push r12
             0x41, 0x55,                     // push r13
-            0x48, 0x83, 0xEC, 0x20  // sub rsp, 0x20
+            0x41, 0x56,                     // push r14
+            0x48, 0x83, 0xEC, 0x20,// sub rsp, 0x20
+            0x45, 0x31, 0xF6         // xor r14d, r14d (mov r14, 0)
         };
 
         constexpr std::uint8_t epilogue[] = { // NOLINT(modernize-avoid-c-arrays)
             0x48, 0x83, 0xC4, 0x20, // add rsp, 0x20
+            0x41, 0x5E,                     // pop r14
             0x41, 0x5D,                     // pop r13
             0x41, 0x5C,                     // pop r12
-            0x5B,                               // pop rbx
-            0xC3                                // ret
+            0x5B,                              // pop rbx
+            0xC3                               // ret
         };
 
         constexpr std::uint8_t reset_cell[] = { // NOLINT(modernize-avoid-c-arrays)
@@ -113,13 +116,13 @@ namespace blob {
             .patches = {},
         };
 
-        constexpr Patch<std::int32_t> loop_start_patch = { .offset = 0x13 };
+        constexpr Patch<std::int32_t> loop_start_patch = { .offset = 0x0F };
         constexpr PatchableCode<sizeof(blobs::loop_start), std::int32_t> loop_start = {
             .code = blobs::loop_start,
             .patches = { loop_start_patch },
         };
 
-        constexpr Patch<std::int32_t> loop_end_patch = { .offset = 0x13 };
+        constexpr Patch<std::int32_t> loop_end_patch = { .offset = 0x0F };
         constexpr PatchableCode<sizeof(blobs::loop_end), std::int32_t> loop_end = {
             .code = blobs::loop_end,
             .patches = { loop_end_patch },
