@@ -3,7 +3,4 @@ section .data
     ; nothing
 section .text
     mov rax, 0xfffffffefffffffe
-    mov rcx, rbx
-    add rcx, r14
-    
-    add byte [rcx], al
+    add byte [rbx+r14], al
