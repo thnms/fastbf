@@ -5,4 +5,4 @@ section .text
     mov rcx, rbx
     add rcx, r14
     
-    add byte [rcx], 0
+    mov byte [rcx], 0
