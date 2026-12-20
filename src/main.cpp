@@ -45,6 +45,7 @@ std::uint64_t write_bf(
 ) {
     std::uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
+    bool use_avx2 = blob::cpu_supports_avx2();
 
     blob::add_prologue(content);
     blob::add_move_args(content);
@@ -156,12 +157,12 @@ std::uint64_t write_bf(
             }
             case OpCode::ScanRight: {
                 flush_pending();
-                blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.arg));
+                blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.arg), use_avx2);
                 break;
             }
             case OpCode::ScanLeft: {
                 flush_pending();
-                blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.arg));
+                blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.arg), use_avx2);
                 break;
             }
             case OpCode::TrapInfLoop: {

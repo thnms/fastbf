@@ -124,6 +124,40 @@ namespace blob {
         constexpr std::uint8_t add_off[] = { 0x80, 0x04, 0x13, 0x00 }; // NOLINT(modernize-avoid-c-arrays) add byte [rbx+rdx], imm8
         constexpr std::uint8_t set_off[] = { 0xC6, 0x04, 0x13, 0x00 }; // NOLINT(modernize-avoid-c-arrays) mov byte [rbx+rdx], imm8
 
+        // AVX2 32-byte scan right/left ([>]/[<]) for 65536-byte tape (runtime CPUID gated)
+        constexpr std::uint8_t scan_right_avx2[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x44, 0xC5, 0xFD, 0xEF, 0xC0, 0x41, 0x81, 0xFE, 0xE0, 0xFF,
+            0x00, 0x00, 0x77, 0x23, 0xC4, 0xA1, 0x7E, 0x6F, 0x0C, 0x33, 0xC5, 0xF5, 0x74, 0xC8, 0xC5, 0xFD,
+            0xD7, 0xC1, 0x85, 0xC0, 0x75, 0x06, 0x41, 0x83, 0xC6, 0x20, 0xEB, 0xDF, 0x0F, 0xBC, 0xC0, 0x41,
+            0x01, 0xC6, 0xC5, 0xF8, 0x77, 0xEB, 0x14, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0A, 0x41, 0x83,
+            0xC6, 0x01, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xC3, 0xC5, 0xF8, 0x77,
+        };
+        constexpr std::uint8_t scan_left_avx2[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x48, 0xC5, 0xFD, 0xEF, 0xC0, 0x41, 0x83, 0xFE, 0x1F, 0x72,
+            0x2A, 0xC4, 0xA1, 0x7E, 0x6F, 0x4C, 0x33, 0xE1, 0xC5, 0xF5, 0x74, 0xC8, 0xC5, 0xFD, 0xD7, 0xC1,
+            0x85, 0xC0, 0x75, 0x0A, 0x41, 0x83, 0xEE, 0x20, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xDD, 0x0F, 0xBD,
+            0xC0, 0x45, 0x8D, 0x74, 0x06, 0xE1, 0xC5, 0xF8, 0x77, 0xEB, 0x14, 0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x74, 0x0A, 0x41, 0x83, 0xEE, 0x01, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xBF, 0xC5, 0xF8, 0x77,
+        };
+
+        // 4x unrolled strided scan right/left (step in 2..31, 65536-byte tape)
+        constexpr std::uint8_t scan_right_strided4x[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x4F, 0x41, 0x81, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x77, 0x37,
+            0x42, 0x80, 0x7C, 0x33, 0x00, 0x00, 0x74, 0x1D, 0x42, 0x80, 0x7C, 0x33, 0x00, 0x00, 0x74, 0x1B,
+            0x42, 0x80, 0x7C, 0x33, 0x00, 0x00, 0x74, 0x19, 0x41, 0x83, 0xC6, 0x00, 0x42, 0x80, 0x3C, 0x33,
+            0x00, 0x75, 0xD4, 0xEB, 0x21, 0x41, 0x83, 0xC6, 0x00, 0xEB, 0x1B, 0x41, 0x83, 0xC6, 0x00, 0xEB,
+            0x15, 0x41, 0x83, 0xC6, 0x00, 0xEB, 0x0F, 0x41, 0x83, 0xC6, 0x00, 0x45, 0x0F, 0xB7, 0xF6, 0x42,
+            0x80, 0x3C, 0x33, 0x00, 0x75, 0xB1,
+        };
+        constexpr std::uint8_t scan_left_strided4x[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x50, 0x41, 0x83, 0xFE, 0x00, 0x72, 0x3B, 0x42, 0x80, 0x7C,
+            0x33, 0x00, 0x00, 0x74, 0x21, 0x42, 0x80, 0x7C, 0x33, 0x00, 0x00, 0x74, 0x1F, 0x42, 0x80, 0x7C,
+            0x33, 0x00, 0x00, 0x74, 0x1D, 0x41, 0x83, 0xEE, 0x00, 0x45, 0x0F, 0xB7, 0xF6, 0x42, 0x80, 0x3C,
+            0x33, 0x00, 0x75, 0xD3, 0xEB, 0x21, 0x41, 0x83, 0xEE, 0x00, 0xEB, 0x1B, 0x41, 0x83, 0xEE, 0x00,
+            0xEB, 0x15, 0x41, 0x83, 0xEE, 0x00, 0xEB, 0x0F, 0x41, 0x83, 0xEE, 0x00, 0x45, 0x0F, 0xB7, 0xF6,
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x75, 0xB0,
+        };
+
         // SSE2 16-byte scan right/left ([>]/[<]) for 65536-byte tape
         constexpr std::uint8_t scan_right_sse2[] = { // NOLINT(modernize-avoid-c-arrays)
             0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x3E, 0x66, 0x0F, 0xEF, 0xC0, 0x41, 0x81, 0xFE, 0xF0, 0xFF,
@@ -283,6 +317,44 @@ namespace blob {
         };
         constexpr PatchableCode<sizeof(blobs::set_off), std::uint8_t> set_off = {
             .code = blobs::set_off, .patches = { Patch<std::uint8_t>{ .offset = 0x03 } }
+        };
+
+        constexpr PatchableCode<sizeof(blobs::scan_right_avx2)> scan_right_avx2 = { .code = blobs::scan_right_avx2, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::scan_left_avx2)> scan_left_avx2 = { .code = blobs::scan_left_avx2, .patches = {} };
+
+        constexpr PatchableCode<
+            sizeof(blobs::scan_right_strided4x),
+            std::uint32_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t,
+            std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t> scan_right_strided4x = {
+            .code = blobs::scan_right_strided4x,
+            .patches = {
+                Patch<std::uint32_t>{ .offset = 0x0A },
+                Patch<std::uint8_t>{ .offset = 0x14 },
+                Patch<std::uint8_t>{ .offset = 0x1C },
+                Patch<std::uint8_t>{ .offset = 0x24 },
+                Patch<std::uint8_t>{ .offset = 0x2B },
+                Patch<std::uint8_t>{ .offset = 0x38 },
+                Patch<std::uint8_t>{ .offset = 0x3E },
+                Patch<std::uint8_t>{ .offset = 0x44 },
+                Patch<std::uint8_t>{ .offset = 0x4A },
+            },
+        };
+        constexpr PatchableCode<
+            sizeof(blobs::scan_left_strided4x),
+            std::uint8_t, std::int8_t, std::int8_t, std::int8_t, std::uint8_t,
+            std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t> scan_left_strided4x = {
+            .code = blobs::scan_left_strided4x,
+            .patches = {
+                Patch<std::uint8_t>{ .offset = 0x0A },
+                Patch<std::int8_t>{ .offset = 0x11 },
+                Patch<std::int8_t>{ .offset = 0x19 },
+                Patch<std::int8_t>{ .offset = 0x21 },
+                Patch<std::uint8_t>{ .offset = 0x28 },
+                Patch<std::uint8_t>{ .offset = 0x39 },
+                Patch<std::uint8_t>{ .offset = 0x3F },
+                Patch<std::uint8_t>{ .offset = 0x45 },
+                Patch<std::uint8_t>{ .offset = 0x4B },
+            },
         };
 
         constexpr PatchableCode<sizeof(blobs::scan_right_sse2)> scan_right_sse2 = { .code = blobs::scan_right_sse2, .patches = {} };
@@ -487,10 +559,36 @@ namespace blob {
         addBlobTemplate(arr, templates::move_cell, offset);
     }
 
-    inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step) {
+    inline bool cpu_supports_avx2() {
+#if defined(__GNUC__) || defined(__clang__)
+        static const bool supported = __builtin_cpu_supports("avx2");
+        return supported;
+#else
+        return false;
+#endif
+    }
+
+    inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step, bool use_avx2 = false) {
         if constexpr (tape_is_u16) {
             if (step == 1) {
-                addBlobTemplate(arr, templates::scan_right_sse2);
+                if (use_avx2) {
+                    addBlobTemplate(arr, templates::scan_right_avx2);
+                } else {
+                    addBlobTemplate(arr, templates::scan_right_sse2);
+                }
+            } else if (step <= 31) {
+                addBlobTemplate(
+                    arr, templates::scan_right_strided4x,
+                    static_cast<std::uint32_t>(tape_size - 1U - (4U * step)),
+                    step,
+                    static_cast<std::uint8_t>(2U * step),
+                    static_cast<std::uint8_t>(3U * step),
+                    static_cast<std::uint8_t>(4U * step),
+                    step,
+                    static_cast<std::uint8_t>(2U * step),
+                    static_cast<std::uint8_t>(3U * step),
+                    step
+                );
             } else {
                 addBlobTemplate(arr, templates::scan_right_u16_imm8, step);
             }
@@ -499,10 +597,27 @@ namespace blob {
         }
     }
 
-    inline void emit_scan_left_imm8(std::uint8_t *&arr, std::uint8_t step) {
+    inline void emit_scan_left_imm8(std::uint8_t *&arr, std::uint8_t step, bool use_avx2 = false) {
         if constexpr (tape_is_u16) {
             if (step == 1) {
-                addBlobTemplate(arr, templates::scan_left_sse2);
+                if (use_avx2) {
+                    addBlobTemplate(arr, templates::scan_left_avx2);
+                } else {
+                    addBlobTemplate(arr, templates::scan_left_sse2);
+                }
+            } else if (step <= 31) {
+                addBlobTemplate(
+                    arr, templates::scan_left_strided4x,
+                    static_cast<std::uint8_t>(3U * step),
+                    static_cast<std::int8_t>(-static_cast<std::int32_t>(step)),
+                    static_cast<std::int8_t>(-2 * static_cast<std::int32_t>(step)),
+                    static_cast<std::int8_t>(-3 * static_cast<std::int32_t>(step)),
+                    static_cast<std::uint8_t>(4U * step),
+                    step,
+                    static_cast<std::uint8_t>(2U * step),
+                    static_cast<std::uint8_t>(3U * step),
+                    step
+                );
             } else {
                 addBlobTemplate(arr, templates::scan_left_u16_imm8, step);
             }
