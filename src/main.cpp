@@ -216,6 +216,110 @@ void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<
     }
 }
 
+void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops) {
+    // Runs lightweight peephole passes directly on the instruction vector (no heavy IR).
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        std::vector<BFInstruction> out;
+        out.reserve(program.size());
+
+        for (std::size_t idx = 0; idx < program.size(); ++idx) {
+            BFInstruction cur = program[idx];
+
+            // Drop zero-length moves / adds
+            if ((cur.opchar == '>' || cur.opchar == '<' || cur.opchar == '+' || cur.opchar == '-') &&
+                cur.length_or_distance == 0) {
+                changed = true;
+                continue;
+            }
+
+            if (!out.empty()) {
+                BFInstruction& prev = out.back();
+
+                // Dead store / fold r/s followed by r/s or +/-
+                if (prev.opchar == 'r' || prev.opchar == 's') {
+                    std::uint8_t prev_val = (prev.opchar == 'r') ? 0 : static_cast<std::uint8_t>(prev.length_or_distance);
+
+                    if (cur.opchar == 'r' || cur.opchar == 's') {
+                        prev = cur;
+                        changed = true;
+                        continue;
+                    }
+                    if (cur.opchar == '+' || cur.opchar == '-') {
+                        std::uint8_t delta = (cur.opchar == '+')
+                            ? static_cast<std::uint8_t>(cur.length_or_distance)
+                            : static_cast<std::uint8_t>(-cur.length_or_distance);
+                        auto next_val = static_cast<std::uint8_t>(prev_val + delta);
+                        prev.opchar = (next_val == 0) ? 'r' : 's';
+                        prev.length_or_distance = next_val;
+                        changed = true;
+                        continue;
+                    }
+                    // Known zero cell skips scan loops, linear loops, and entire [ ... ] blocks
+                    if (prev_val == 0 && (cur.opchar == 'F' || cur.opchar == 'B' || cur.opchar == 'L')) {
+                        changed = true;
+                        continue;
+                    }
+                    if (prev_val == 0 && cur.opchar == '[') {
+                        std::size_t depth = 1;
+                        std::size_t j = idx + 1;
+                        while (j < program.size() && depth > 0) {
+                            if (program[j].opchar == '[') depth++;
+                            else if (program[j].opchar == ']') depth--;
+                            j++;
+                        }
+                        if (depth == 0) {
+                            idx = j - 1;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    // Known non-zero constant before linear loop L: fold to constant adds + reset
+                    if (prev_val != 0 && cur.opchar == 'L') {
+                        const auto& ops = linear_loops[cur.length_or_distance];
+                        prev.opchar = 'r';
+                        prev.length_or_distance = 0;
+
+                        std::int64_t rel_pos = 0;
+                        for (const auto& [offset, factor] : ops) {
+                            std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
+                            if (move_delta > 0) {
+                                out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(move_delta) });
+                            } else if (move_delta < 0) {
+                                out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(-move_delta) });
+                            }
+                            rel_pos = offset;
+
+                            auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(prev_val) * static_cast<std::int32_t>(factor));
+                            if (add_val != 0) {
+                                out.push_back({ .opchar = '+', .length_or_distance = add_val });
+                            }
+                        }
+                        if (rel_pos > 0) {
+                            out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(rel_pos) });
+                        } else if (rel_pos < 0) {
+                            out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(-rel_pos) });
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+
+                // Linear loop L leaves current cell at 0, so a following 'r' is redundant
+                if (prev.opchar == 'L' && cur.opchar == 'r') {
+                    changed = true;
+                    continue;
+                }
+            }
+
+            out.push_back(cur);
+        }
+
+        program = std::move(out);
+    }
+}
+
 std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_pro_epillogue = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
@@ -233,18 +337,20 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
     std::int32_t ptr_off = 0;
     std::map<std::int32_t, PendingCellOp> pending;
 
-    auto flush_pending = [&]() {
+    auto flush_pending = [&] {
+        std::uint32_t cached_edx_offset = 0;
+        bool has_cached_edx = false;
         for (const auto& [off, op] : pending) {
             if (op.is_set) {
-                blob::emit_set_at_offset(content, off, op.value);
+                blob::emit_set_at_offset(content, off, op.value, cached_edx_offset, has_cached_edx);
             } else if (op.value != 0) {
-                blob::emit_add_at_offset(content, off, static_cast<std::int8_t>(op.value));
+                blob::emit_add_at_offset(content, off, static_cast<std::int8_t>(op.value), cached_edx_offset, has_cached_edx);
             }
         }
         pending.clear();
 
         if (ptr_off > 0) {
-            if (ptr_off <= static_cast<std::int32_t>(memory_size / 2)) {
+            if (std::cmp_less_equal(ptr_off, memory_size / 2)) {
                 blob::add_move(content, static_cast<std::uint32_t>(ptr_off));
             } else {
                 blob::add_move_back(content, static_cast<std::uint32_t>(memory_size - ptr_off));
@@ -380,7 +486,7 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
 enum class OSType : std::uint8_t {
     Unknown,
     WindowsNT,
-    Unix // including Unix like
+    Unix, // including Unix like
 };
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -395,6 +501,10 @@ static_assert(current_os != OSType::Unknown, "지원되지 않는 OS에서 컴�
 
 void dummy() {} // Some empty function
 
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
 constexpr std::uint8_t aot_prologue[] = { // NOLINT(modernize-avoid-c-arrays)
     #embed "../aot_asm/aot_prologue.asm"
 };
@@ -402,6 +512,9 @@ constexpr std::uint8_t aot_prologue[] = { // NOLINT(modernize-avoid-c-arrays)
 constexpr std::uint8_t aot_epilogue[] = { // NOLINT(modernize-avoid-c-arrays)
     #embed "../aot_asm/aot_epilogue.asm"
 };
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 
 int main(int argc, char *argv[]) {
     cxxopts::Options options("fastbf", "Simple JIT Interpreter for Brainfuck");
@@ -439,9 +552,10 @@ int main(int argc, char *argv[]) {
         std::vector<LinearLoop> linear_loops{};
         try {
             parse(file, program, linear_loops, trap_inf);
+            optimize(program, linear_loops);
             len = write_bf(jfn, program, linear_loops, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
-            std::cout << "파싱 에러: " << e.what() << std::endl;
+            std::cout << "파싱 에러: " << e.what() << '\n';
             return 1;
         }
     }

@@ -28,6 +28,10 @@ namespace blob {
     };
 
     namespace blobs {
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#endif
         constexpr std::uint8_t add[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/add.bin"
         };
@@ -97,6 +101,9 @@ namespace blob {
         constexpr std::uint8_t move_back_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/move_back_imm8.bin"
         };
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
     }; // namespace blobs
 
     namespace templates {
@@ -412,25 +419,54 @@ namespace blob {
         }
     }
 
-    inline void emit_add_at_offset(std::uint8_t *&arr, std::int32_t rel_offset, std::int8_t val) {
+    inline void emit_add_current(std::uint8_t *&arr, std::int8_t val) {
+        if (val == 0) return;
+        if (val == 1) {
+            // inc byte [rbx+r14]
+            emit_bytes(arr, { 0x42, 0xFE, 0x04, 0x33 });
+        } else if (val == -1) {
+            // dec byte [rbx+r14]
+            emit_bytes(arr, { 0x42, 0xFE, 0x0C, 0x33 });
+        } else {
+            add_add(arr, val);
+        }
+    }
+
+    inline void emit_add_at_offset(std::uint8_t *&arr, std::int32_t rel_offset, std::int8_t val, std::uint32_t& cached_edx_offset, bool& has_cached_edx) {
         if (val == 0) return;
         std::uint32_t pos_offset = normalize_offset(rel_offset);
         if (pos_offset == 0) {
-            add_add(arr, val);
+            emit_add_current(arr, val);
             return;
         }
-        emit_wrap_offset(arr, pos_offset);
-        // add byte [rbx+rdx], imm8
-        emit_bytes(arr, { 0x80, 0x04, 0x13, static_cast<std::uint8_t>(val) });
+        if (!has_cached_edx || cached_edx_offset != pos_offset) {
+            emit_wrap_offset(arr, pos_offset);
+            cached_edx_offset = pos_offset;
+            has_cached_edx = true;
+        }
+        if (val == 1) {
+            // inc byte [rbx+rdx]
+            emit_bytes(arr, { 0xFE, 0x04, 0x13 });
+        } else if (val == -1) {
+            // dec byte [rbx+rdx]
+            emit_bytes(arr, { 0xFE, 0x0C, 0x13 });
+        } else {
+            // add byte [rbx+rdx], imm8
+            emit_bytes(arr, { 0x80, 0x04, 0x13, static_cast<std::uint8_t>(val) });
+        }
     }
 
-    inline void emit_set_at_offset(std::uint8_t *&arr, std::int32_t rel_offset, std::uint8_t val) {
+    inline void emit_set_at_offset(std::uint8_t *&arr, std::int32_t rel_offset, std::uint8_t val, std::uint32_t& cached_edx_offset, bool& has_cached_edx) {
         std::uint32_t pos_offset = normalize_offset(rel_offset);
         if (pos_offset == 0) {
             add_set_cell(arr, val);
             return;
         }
-        emit_wrap_offset(arr, pos_offset);
+        if (!has_cached_edx || cached_edx_offset != pos_offset) {
+            emit_wrap_offset(arr, pos_offset);
+            cached_edx_offset = pos_offset;
+            has_cached_edx = true;
+        }
         // mov byte [rbx+rdx], imm8
         emit_bytes(arr, { 0xC6, 0x04, 0x13, val });
     }

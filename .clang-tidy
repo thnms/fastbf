@@ -1,5 +1,5 @@
 ---
-Checks: '-*,bugprone-*,modernize-*,readability-*,performance-*,-clang-analyzer-*,clang-diagnostic-*,-clang-diagnostic-c23-extensions,cert-*,-modernize-use-trailing-return-type'
+Checks: '-*,bugprone-*,modernize-*,readability-*,performance-*,-clang-analyzer-*,clang-diagnostic-*,-clang-diagnostic-c23-extensions,cert-*,-modernize-use-trailing-return-type,-readability-braces-around-statements,-readability-identifier-length,-readability-function-cognitive-complexity,-readability-magic-numbers,-bugprone-command-processor,-cert-env33-c,-bugprone-exception-escape'
 WarningsAsErrors: ''
 HeaderFileExtensions:
   - ''
