@@ -1,3 +1,5 @@
+#pragma once
+
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -114,6 +116,75 @@ namespace blob {
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+
+        constexpr std::uint8_t inc_cur[] = { 0x42, 0xFE, 0x04, 0x33 }; // NOLINT(modernize-avoid-c-arrays) inc byte [rbx+r14]
+        constexpr std::uint8_t dec_cur[] = { 0x42, 0xFE, 0x0C, 0x33 }; // NOLINT(modernize-avoid-c-arrays) dec byte [rbx+r14]
+        constexpr std::uint8_t inc_off[] = { 0xFE, 0x04, 0x13 };       // NOLINT(modernize-avoid-c-arrays) inc byte [rbx+rdx]
+        constexpr std::uint8_t dec_off[] = { 0xFE, 0x0C, 0x13 };       // NOLINT(modernize-avoid-c-arrays) dec byte [rbx+rdx]
+        constexpr std::uint8_t add_off[] = { 0x80, 0x04, 0x13, 0x00 }; // NOLINT(modernize-avoid-c-arrays) add byte [rbx+rdx], imm8
+        constexpr std::uint8_t set_off[] = { 0xC6, 0x04, 0x13, 0x00 }; // NOLINT(modernize-avoid-c-arrays) mov byte [rbx+rdx], imm8
+
+        // SSE2 16-byte scan right/left ([>]/[<]) for 65536-byte tape
+        constexpr std::uint8_t scan_right_sse2[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x3E, 0x66, 0x0F, 0xEF, 0xC0, 0x41, 0x81, 0xFE, 0xF0, 0xFF,
+            0x00, 0x00, 0x77, 0x20, 0xF3, 0x42, 0x0F, 0x6F, 0x0C, 0x33, 0x66, 0x0F, 0x74, 0xC8, 0x66, 0x0F,
+            0xD7, 0xC1, 0x85, 0xC0, 0x75, 0x06, 0x41, 0x83, 0xC6, 0x10, 0xEB, 0xDF, 0x0F, 0xBC, 0xC0, 0x41,
+            0x01, 0xC6, 0xEB, 0x11, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0A, 0x41, 0x83, 0xC6, 0x01, 0x45,
+            0x0F, 0xB7, 0xF6, 0xEB, 0xC6,
+        };
+        constexpr std::uint8_t scan_left_sse2[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x42, 0x66, 0x0F, 0xEF, 0xC0, 0x41, 0x83, 0xFE, 0x0F, 0x72,
+            0x27, 0xF3, 0x42, 0x0F, 0x6F, 0x4C, 0x33, 0xF1, 0x66, 0x0F, 0x74, 0xC8, 0x66, 0x0F, 0xD7, 0xC1,
+            0x85, 0xC0, 0x75, 0x0A, 0x41, 0x83, 0xEE, 0x10, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xDD, 0x0F, 0xBD,
+            0xC0, 0x45, 0x8D, 0x74, 0x06, 0xF1, 0xEB, 0x11, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0A, 0x41,
+            0x83, 0xEE, 0x01, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xC2,
+        };
+
+        // Scalar scan right/left (imm8 step at offset 0x0A)
+        constexpr std::uint8_t scan_right_u16_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0F, 0x41, 0x83, 0xC6, 0x00,
+            0x45, 0x0F, 0xB7, 0xF6, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x75, 0xF1,
+        };
+        constexpr std::uint8_t scan_left_u16_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0F, 0x41, 0x83, 0xEE, 0x00,
+            0x45, 0x0F, 0xB7, 0xF6, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x75, 0xF1,
+        };
+        constexpr std::uint8_t scan_right_30k_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x1D, 0x41, 0x83, 0xC6, 0x00,
+            0x41, 0x8D, 0x96, 0xD0, 0x8A, 0xFF, 0xFF, 0x41, 0x81, 0xFE, 0x30, 0x75, 0x00, 0x00,
+            0x44, 0x0F, 0x43, 0xF2, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x75, 0xE3,
+        };
+        constexpr std::uint8_t scan_left_30k_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x16, 0x41, 0x83, 0xEE, 0x00,
+            0x41, 0x8D, 0x96, 0x30, 0x75, 0x00, 0x00, 0x44, 0x0F, 0x42, 0xF2,
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x75, 0xEA,
+        };
+
+        // Infinite loop trap (handler imm64 at offset 0x0C)
+        constexpr std::uint8_t trap_inf_win64[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x17, 0x4C, 0x89, 0xF1,
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0x83, 0xEC, 0x20, 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20,
+        };
+        constexpr std::uint8_t trap_inf_sysv[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0F, 0x4C, 0x89, 0xF7,
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xFF, 0xD0,
+        };
+
+        // Print constant string (data imm64 at 0x02, len imm64 at 0x0C, handler imm64 at 0x16)
+        constexpr std::uint8_t print_str_win64[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0x83, 0xEC, 0x20, 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20,
+        };
+        constexpr std::uint8_t print_str_sysv[] = { // NOLINT(modernize-avoid-c-arrays)
+            0x48, 0xBF, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0xBE, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xFF, 0xD0,
+        };
     }; // namespace blobs
 
     namespace templates {
@@ -201,6 +272,57 @@ namespace blob {
         constexpr PatchableCode<sizeof(blobs::move_back_imm8), std::uint8_t> move_back_imm8 = {
             .code = blobs::move_back_imm8,
             .patches = { move_back_imm8_patch },
+        };
+
+        constexpr PatchableCode<sizeof(blobs::inc_cur)> inc_cur = { .code = blobs::inc_cur, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::dec_cur)> dec_cur = { .code = blobs::dec_cur, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::inc_off)> inc_off = { .code = blobs::inc_off, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::dec_off)> dec_off = { .code = blobs::dec_off, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::add_off), std::uint8_t> add_off = {
+            .code = blobs::add_off, .patches = { Patch<std::uint8_t>{ .offset = 0x03 } }
+        };
+        constexpr PatchableCode<sizeof(blobs::set_off), std::uint8_t> set_off = {
+            .code = blobs::set_off, .patches = { Patch<std::uint8_t>{ .offset = 0x03 } }
+        };
+
+        constexpr PatchableCode<sizeof(blobs::scan_right_sse2)> scan_right_sse2 = { .code = blobs::scan_right_sse2, .patches = {} };
+        constexpr PatchableCode<sizeof(blobs::scan_left_sse2)> scan_left_sse2 = { .code = blobs::scan_left_sse2, .patches = {} };
+
+        constexpr PatchableCode<sizeof(blobs::scan_right_u16_imm8), std::uint8_t> scan_right_u16_imm8 = {
+            .code = blobs::scan_right_u16_imm8, .patches = { Patch<std::uint8_t>{ .offset = 0x0A } }
+        };
+        constexpr PatchableCode<sizeof(blobs::scan_left_u16_imm8), std::uint8_t> scan_left_u16_imm8 = {
+            .code = blobs::scan_left_u16_imm8, .patches = { Patch<std::uint8_t>{ .offset = 0x0A } }
+        };
+        constexpr PatchableCode<sizeof(blobs::scan_right_30k_imm8), std::uint8_t> scan_right_30k_imm8 = {
+            .code = blobs::scan_right_30k_imm8, .patches = { Patch<std::uint8_t>{ .offset = 0x0A } }
+        };
+        constexpr PatchableCode<sizeof(blobs::scan_left_30k_imm8), std::uint8_t> scan_left_30k_imm8 = {
+            .code = blobs::scan_left_30k_imm8, .patches = { Patch<std::uint8_t>{ .offset = 0x0A } }
+        };
+
+        constexpr PatchableCode<sizeof(blobs::trap_inf_win64), std::uint64_t> trap_inf_win64 = {
+            .code = blobs::trap_inf_win64, .patches = { Patch<std::uint64_t>{ .offset = 0x0C } }
+        };
+        constexpr PatchableCode<sizeof(blobs::trap_inf_sysv), std::uint64_t> trap_inf_sysv = {
+            .code = blobs::trap_inf_sysv, .patches = { Patch<std::uint64_t>{ .offset = 0x0C } }
+        };
+
+        constexpr PatchableCode<sizeof(blobs::print_str_win64), std::uint64_t, std::uint64_t, std::uint64_t> print_str_win64 = {
+            .code = blobs::print_str_win64,
+            .patches = {
+                Patch<std::uint64_t>{ .offset = 0x02 },
+                Patch<std::uint64_t>{ .offset = 0x0C },
+                Patch<std::uint64_t>{ .offset = 0x16 },
+            }
+        };
+        constexpr PatchableCode<sizeof(blobs::print_str_sysv), std::uint64_t, std::uint64_t, std::uint64_t> print_str_sysv = {
+            .code = blobs::print_str_sysv,
+            .patches = {
+                Patch<std::uint64_t>{ .offset = 0x02 },
+                Patch<std::uint64_t>{ .offset = 0x0C },
+                Patch<std::uint64_t>{ .offset = 0x16 },
+            }
         };
     }; // namespace templates
 
@@ -368,79 +490,24 @@ namespace blob {
     inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step) {
         if constexpr (tape_is_u16) {
             if (step == 1) {
-                // SSE2 16-byte scan right ([>]), safe wrap at 65536
-                emit_bytes(arr, {
-                    0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x3E, 0x66, 0x0F, 0xEF, 0xC0, 0x41, 0x81, 0xFE, 0xF0, 0xFF,
-                    0x00, 0x00, 0x77, 0x20, 0xF3, 0x42, 0x0F, 0x6F, 0x0C, 0x33, 0x66, 0x0F, 0x74, 0xC8, 0x66, 0x0F,
-                    0xD7, 0xC1, 0x85, 0xC0, 0x75, 0x06, 0x41, 0x83, 0xC6, 0x10, 0xEB, 0xDF, 0x0F, 0xBC, 0xC0, 0x41,
-                    0x01, 0xC6, 0xEB, 0x11, 0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x0A, 0x41, 0x83, 0xC6, 0x01, 0x45,
-                    0x0F, 0xB7, 0xF6, 0xEB, 0xC6,
-                });
-                return;
+                addBlobTemplate(arr, templates::scan_right_sse2);
+            } else {
+                addBlobTemplate(arr, templates::scan_right_u16_imm8, step);
             }
-            // cmp byte [rbx+r14], 0; je +15
-            // .loop: add r14d, step; movzx r14d, r14w; cmp byte [rbx+r14], 0; jne -15
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x0F,
-                0x41, 0x83, 0xC6, step,
-                0x45, 0x0F, 0xB7, 0xF6,
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x75, 0xF1,
-            });
         } else {
-            // cmp byte [rbx+r14], 0; je +29
-            // .loop: add r14d, step; lea edx, [r14-30000]; cmp r14d, 30000; cmovae r14d, edx
-            // cmp byte [rbx+r14], 0; jne -29
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x1D,
-                0x41, 0x83, 0xC6, step,
-                0x41, 0x8D, 0x96, 0xD0, 0x8A, 0xFF, 0xFF,
-                0x41, 0x81, 0xFE, 0x30, 0x75, 0x00, 0x00,
-                0x44, 0x0F, 0x43, 0xF2,
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x75, 0xE3,
-            });
+            addBlobTemplate(arr, templates::scan_right_30k_imm8, step);
         }
     }
 
     inline void emit_scan_left_imm8(std::uint8_t *&arr, std::uint8_t step) {
         if constexpr (tape_is_u16) {
             if (step == 1) {
-                // SSE2 16-byte scan left ([<]), safe wrap at 65536
-                emit_bytes(arr, {
-                    0x42, 0x80, 0x3C, 0x33, 0x00, 0x74, 0x42, 0x66, 0x0F, 0xEF, 0xC0,
-                    0x41, 0x83, 0xFE, 0x0F, 0x72, 0x27, 0xF3, 0x42, 0x0F, 0x6F, 0x4C, 0x33, 0xF1, 0x66, 0x0F, 0x74,
-                    0xC8, 0x66, 0x0F, 0xD7, 0xC1, 0x85, 0xC0, 0x75, 0x0A, 0x41, 0x83, 0xEE, 0x10, 0x45, 0x0F, 0xB7,
-                    0xF6, 0xEB, 0xDD, 0x0F, 0xBD, 0xC0, 0x45, 0x8D, 0x74, 0x06, 0xF1, 0xEB, 0x11, 0x42, 0x80, 0x3C,
-                    0x33, 0x00, 0x74, 0x0A, 0x41, 0x83, 0xEE, 0x01, 0x45, 0x0F, 0xB7, 0xF6, 0xEB, 0xC2,
-                });
-                return;
+                addBlobTemplate(arr, templates::scan_left_sse2);
+            } else {
+                addBlobTemplate(arr, templates::scan_left_u16_imm8, step);
             }
-            // cmp byte [rbx+r14], 0; je +15
-            // .loop: sub r14d, step; movzx r14d, r14w; cmp byte [rbx+r14], 0; jne -15
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x0F,
-                0x41, 0x83, 0xEE, step,
-                0x45, 0x0F, 0xB7, 0xF6,
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x75, 0xF1,
-            });
         } else {
-            // cmp byte [rbx+r14], 0; je +22
-            // .loop: sub r14d, step; lea edx, [r14+30000]; cmovc r14d, edx
-            // cmp byte [rbx+r14], 0; jne -22
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x16,
-                0x41, 0x83, 0xEE, step,
-                0x41, 0x8D, 0x96, 0x30, 0x75, 0x00, 0x00,
-                0x44, 0x0F, 0x42, 0xF2,
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x75, 0xEA,
-            });
+            addBlobTemplate(arr, templates::scan_left_30k_imm8, step);
         }
     }
 
@@ -469,11 +536,9 @@ namespace blob {
     inline void emit_add_current(std::uint8_t *&arr, std::int8_t val) {
         if (val == 0) return;
         if (val == 1) {
-            // inc byte [rbx+r14]
-            emit_bytes(arr, { 0x42, 0xFE, 0x04, 0x33 });
+            addBlobTemplate(arr, templates::inc_cur);
         } else if (val == -1) {
-            // dec byte [rbx+r14]
-            emit_bytes(arr, { 0x42, 0xFE, 0x0C, 0x33 });
+            addBlobTemplate(arr, templates::dec_cur);
         } else {
             add_add(arr, val);
         }
@@ -492,14 +557,11 @@ namespace blob {
             has_cached_edx = true;
         }
         if (val == 1) {
-            // inc byte [rbx+rdx]
-            emit_bytes(arr, { 0xFE, 0x04, 0x13 });
+            addBlobTemplate(arr, templates::inc_off);
         } else if (val == -1) {
-            // dec byte [rbx+rdx]
-            emit_bytes(arr, { 0xFE, 0x0C, 0x13 });
+            addBlobTemplate(arr, templates::dec_off);
         } else {
-            // add byte [rbx+rdx], imm8
-            emit_bytes(arr, { 0x80, 0x04, 0x13, static_cast<std::uint8_t>(val) });
+            addBlobTemplate(arr, templates::add_off, static_cast<std::uint8_t>(val));
         }
     }
 
@@ -514,8 +576,7 @@ namespace blob {
             cached_edx_offset = pos_offset;
             has_cached_edx = true;
         }
-        // mov byte [rbx+rdx], imm8
-        emit_bytes(arr, { 0xC6, 0x04, 0x13, val });
+        addBlobTemplate(arr, templates::set_off, val);
     }
 
     inline void emit_linear_loop(std::uint8_t *&arr, const std::vector<std::pair<std::int32_t, std::int8_t>>& deltas) {
@@ -551,65 +612,17 @@ namespace blob {
 
     inline void emit_infinite_loop_trap(std::uint8_t *&arr, std::uint64_t handler_addr) {
         if constexpr (is_windows_abi) {
-            // Win64: cmp byte [rbx+r14], 0; je +23
-            // mov rcx, r14; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x17,
-                0x4C, 0x89, 0xF1,
-                0x48, 0xB8,
-            });
-            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
-            arr += sizeof(handler_addr);
-            emit_bytes(arr, {
-                0x48, 0x83, 0xEC, 0x20,
-                0xFF, 0xD0,
-                0x48, 0x83, 0xC4, 0x20,
-            });
+            addBlobTemplate(arr, templates::trap_inf_win64, handler_addr);
         } else {
-            // System V AMD64: cmp byte [rbx+r14], 0; je +15
-            // mov rdi, r14; mov rax, handler_addr; call rax
-            emit_bytes(arr, {
-                0x42, 0x80, 0x3C, 0x33, 0x00,
-                0x74, 0x0F,
-                0x4C, 0x89, 0xF7,
-                0x48, 0xB8,
-            });
-            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
-            arr += sizeof(handler_addr);
-            emit_bytes(arr, { 0xFF, 0xD0 });
+            addBlobTemplate(arr, templates::trap_inf_sysv, handler_addr);
         }
     }
 
     inline void emit_print_string(std::uint8_t *&arr, std::uint64_t handler_addr, std::uint64_t data_addr, std::uint64_t len) {
         if constexpr (is_windows_abi) {
-            // Win64: mov rcx, data_addr; mov rdx, len; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
-            emit_bytes(arr, { 0x48, 0xB9 });
-            std::memcpy(arr, &data_addr, sizeof(data_addr));
-            arr += sizeof(data_addr);
-            emit_bytes(arr, { 0x48, 0xBA });
-            std::memcpy(arr, &len, sizeof(len));
-            arr += sizeof(len);
-            emit_bytes(arr, { 0x48, 0xB8 });
-            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
-            arr += sizeof(handler_addr);
-            emit_bytes(arr, {
-                0x48, 0x83, 0xEC, 0x20,
-                0xFF, 0xD0,
-                0x48, 0x83, 0xC4, 0x20,
-            });
+            addBlobTemplate(arr, templates::print_str_win64, data_addr, len, handler_addr);
         } else {
-            // System V AMD64: mov rdi, data_addr; mov rsi, len; mov rax, handler_addr; call rax
-            emit_bytes(arr, { 0x48, 0xBF });
-            std::memcpy(arr, &data_addr, sizeof(data_addr));
-            arr += sizeof(data_addr);
-            emit_bytes(arr, { 0x48, 0xBE });
-            std::memcpy(arr, &len, sizeof(len));
-            arr += sizeof(len);
-            emit_bytes(arr, { 0x48, 0xB8 });
-            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
-            arr += sizeof(handler_addr);
-            emit_bytes(arr, { 0xFF, 0xD0 });
+            addBlobTemplate(arr, templates::print_str_sysv, data_addr, len, handler_addr);
         }
     }
 }  // namespace blob
