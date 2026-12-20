@@ -225,31 +225,72 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
         blob::add_move_args(content);
     }
 
+    struct PendingCellOp {
+        bool is_set = false;
+        std::uint8_t value = 0;
+    };
+
+    std::int32_t ptr_off = 0;
+    std::map<std::int32_t, PendingCellOp> pending;
+
+    auto flush_pending = [&]() {
+        for (const auto& [off, op] : pending) {
+            if (op.is_set) {
+                blob::emit_set_at_offset(content, off, op.value);
+            } else if (op.value != 0) {
+                blob::emit_add_at_offset(content, off, static_cast<std::int8_t>(op.value));
+            }
+        }
+        pending.clear();
+
+        if (ptr_off > 0) {
+            if (ptr_off <= static_cast<std::int32_t>(memory_size / 2)) {
+                blob::add_move(content, static_cast<std::uint32_t>(ptr_off));
+            } else {
+                blob::add_move_back(content, static_cast<std::uint32_t>(memory_size - ptr_off));
+            }
+        }
+        ptr_off = 0;
+    };
+
     for (auto& inst : program) {
         switch (inst.opchar) {
             case '+':
             case '-': {
-                std::int8_t amount;
-                if (inst.opchar == '+') {
-                    amount = static_cast<std::int8_t>(inst.length_or_distance);
-                } else {
-                    amount = static_cast<std::int8_t>(-inst.length_or_distance);
-                }
-                blob::add_add(content, amount);
+                std::uint8_t delta = (inst.opchar == '+')
+                    ? static_cast<std::uint8_t>(inst.length_or_distance)
+                    : static_cast<std::uint8_t>(-inst.length_or_distance);
+                auto& op = pending[ptr_off];
+                op.value = static_cast<std::uint8_t>(op.value + delta);
                 break;
             }
 
             case '>': {
-                blob::add_move(content, inst.length_or_distance);
+                std::int64_t next = static_cast<std::int64_t>(ptr_off) + static_cast<std::int64_t>(inst.length_or_distance);
+                ptr_off = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
                 break;
             }
 
             case '<': {
-                blob::add_move_back(content, inst.length_or_distance);
+                std::int64_t next = static_cast<std::int64_t>(ptr_off) - static_cast<std::int64_t>(inst.length_or_distance);
+                std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
+                if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+                ptr_off = static_cast<std::int32_t>(mod);
+                break;
+            }
+
+            case 'r': {
+                pending[ptr_off] = { .is_set = true, .value = 0 };
+                break;
+            }
+
+            case 's': {
+                pending[ptr_off] = { .is_set = true, .value = static_cast<std::uint8_t>(inst.length_or_distance) };
                 break;
             }
 
             case '.': {
+                flush_pending();
                 if (!no_output) {
                     blob::add_print(content);
                 }
@@ -257,11 +298,13 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
             }
 
             case ',': {
+                flush_pending();
                 blob::add_input(content);
                 break;
             }
 
             case '[': {
+                flush_pending();
                 loop_stack.push_back(content - jfn.content);
                 // 임시 값
                 blob::add_loop_start(content, 0);
@@ -269,6 +312,7 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
             }
 
             case ']': {
+                flush_pending();
                 if (loop_stack.empty()) {
                     throw std::runtime_error("일치하는 대괄호가 없습니다.");
                 }
@@ -292,37 +336,32 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 break;
             }
 
-            case 'r': {
-                blob::add_set_cell(content, 0);
-                break;
-            }
-
-            case 's': {
-                blob::add_set_cell(content, inst.length_or_distance);
-                break;
-            }
-
             case 'm': {
+                flush_pending();
                 blob::add_move_cell(content, inst.length_or_distance % memory_size);
                 break;
             }
 
             case 'L': {
+                flush_pending();
                 blob::emit_linear_loop(content, linear_loops[inst.length_or_distance]);
                 break;
             }
 
             case 'F': {
+                flush_pending();
                 blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
                 break;
             }
 
             case 'B': {
+                flush_pending();
                 blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
                 break;
             }
 
             case 'I': {
+                flush_pending();
                 blob::emit_infinite_loop_trap(content, reinterpret_cast<std::uint64_t>(&on_infinite_loop));
                 break;
             }
@@ -330,6 +369,8 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
             default: break;
         }
     }
+
+    flush_pending();
 
     if (!no_pro_epillogue) { blob::add_epilogue(content); }
 
