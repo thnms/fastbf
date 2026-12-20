@@ -377,6 +377,144 @@ void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>
     }
 }
 
+void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_output) {
+    constexpr std::uint64_t max_steps = 1'000'000;
+    std::vector<std::size_t> jump(program.size(), 0);
+    std::vector<std::size_t> stack;
+    for (std::size_t i = 0; i < program.size(); ++i) {
+        if (program[i].opchar == '[') {
+            stack.push_back(i);
+        } else if (program[i].opchar == ']') {
+            if (stack.empty()) {
+                return;
+            }
+            std::size_t open = stack.back();
+            stack.pop_back();
+            jump[open] = i;
+            jump[i] = open;
+        }
+    }
+    if (!stack.empty()) {
+        return;
+    }
+
+    std::vector<std::uint8_t> tape(memory_size, 0);
+    std::size_t ptr = 0;
+    std::size_t pc = 0;
+    std::uint64_t steps = 0;
+    std::vector<std::uint8_t> output;
+    bool completed = false;
+
+    while (steps < max_steps) {
+        if (pc == program.size()) {
+            completed = true;
+            break;
+        }
+        const auto& inst = program[pc];
+        steps++;
+
+        switch (inst.opchar) {
+            case '+': {
+                tape[ptr] = static_cast<std::uint8_t>(tape[ptr] + static_cast<std::uint8_t>(inst.length_or_distance));
+                break;
+            }
+            case '-': {
+                tape[ptr] = static_cast<std::uint8_t>(tape[ptr] - static_cast<std::uint8_t>(inst.length_or_distance));
+                break;
+            }
+            case '>': {
+                ptr = (ptr + inst.length_or_distance) % memory_size;
+                break;
+            }
+            case '<': {
+                std::size_t shift = inst.length_or_distance % memory_size;
+                ptr = (ptr + memory_size - shift) % memory_size;
+                break;
+            }
+            case 'r': {
+                tape[ptr] = 0;
+                break;
+            }
+            case 's': {
+                tape[ptr] = static_cast<std::uint8_t>(inst.length_or_distance);
+                break;
+            }
+            case 'm': {
+                std::size_t target = (ptr + inst.length_or_distance) % memory_size;
+                tape[target] = static_cast<std::uint8_t>(tape[target] + tape[ptr]);
+                tape[ptr] = 0;
+                break;
+            }
+            case 'L': {
+                std::uint8_t src = tape[ptr];
+                tape[ptr] = 0;
+                if (src != 0) {
+                    for (const auto& [offset, factor] : linear_loops[inst.length_or_distance]) {
+                        auto pos_off = blob::normalize_offset(offset);
+                        std::size_t target = (ptr + pos_off) % memory_size;
+                        auto delta = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
+                        tape[target] = static_cast<std::uint8_t>(tape[target] + delta);
+                    }
+                }
+                break;
+            }
+            case 'F': {
+                std::size_t step = inst.length_or_distance % memory_size;
+                while (tape[ptr] != 0) {
+                    if (++steps >= max_steps) return;
+                    ptr = (ptr + step) % memory_size;
+                }
+                break;
+            }
+            case 'B': {
+                std::size_t step = inst.length_or_distance % memory_size;
+                while (tape[ptr] != 0) {
+                    if (++steps >= max_steps) return;
+                    ptr = (ptr + memory_size - step) % memory_size;
+                }
+                break;
+            }
+            case '[': {
+                if (tape[ptr] == 0) {
+                    pc = jump[pc];
+                }
+                break;
+            }
+            case ']': {
+                if (tape[ptr] != 0) {
+                    pc = jump[pc];
+                }
+                break;
+            }
+            case '.': {
+                if (!no_output) {
+                    output.push_back(tape[ptr]);
+                }
+                break;
+            }
+            case ',':
+            case 'I':
+            default: {
+                return;
+            }
+        }
+        pc++;
+    }
+
+    if (!completed) {
+        return;
+    }
+
+    program.clear();
+    if (!no_output && !output.empty()) {
+        program.reserve(output.size() * 2);
+        for (std::uint8_t ch : output) {
+            program.push_back({ .opchar = 's', .length_or_distance = ch });
+            program.push_back({ .opchar = '.', .length_or_distance = 1 });
+        }
+    }
+}
+
 std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_pro_epillogue = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
@@ -610,6 +748,7 @@ int main(int argc, char *argv[]) {
         try {
             parse(file, program, linear_loops, trap_inf);
             optimize(program, linear_loops);
+            partial_eval(program, linear_loops, parsed_args["no-output"].as<bool>());
             len = write_bf(jfn, program, linear_loops, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
             std::cout << "파싱 에러: " << e.what() << '\n';
