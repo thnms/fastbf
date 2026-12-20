@@ -77,8 +77,12 @@ namespace blob {
             0xC3                               // ret
         };
 
-        constexpr std::uint8_t reset_cell[] = { // NOLINT(modernize-avoid-c-arrays)
-            #embed "../blobs/reset_cell.bin"
+        constexpr std::uint8_t set_cell[] = { // NOLINT(modernize-avoid-c-arrays)
+            #embed "../blobs/set_cell.bin"
+        };
+
+        constexpr std::uint8_t move_cell[] = { // NOLINT(modernize-avoid-c-arrays)
+            #embed "../blobs/move_cell.bin"
         };
     }; // namespace blobs
 
@@ -145,9 +149,16 @@ namespace blob {
             .patches = {}
         };
 
-        constexpr PatchableCode<sizeof(blobs::reset_cell)> reset_cell = {
-            .code = blobs::reset_cell,
-            .patches  = {}
+        constexpr Patch<std::uint8_t> set_cell_patch = { .offset = 0x04 };
+        constexpr PatchableCode<sizeof(blobs::set_cell), std::uint8_t> set_cell = {
+            .code = blobs::set_cell,
+            .patches  = { set_cell_patch }
+        };
+
+        constexpr Patch<std::uint32_t> move_cell_patch = { .offset = 0x0C };
+        constexpr PatchableCode<sizeof(blobs::move_cell), std::uint32_t> move_cell = {
+            .code = blobs::move_cell,
+            .patches  = { move_cell_patch }
         };
     }; // namespace templates
 
@@ -237,7 +248,11 @@ namespace blob {
         addBlobTemplate(arr, templates::epilogue);
     }
 
-    inline void add_reset_cell(std::uint8_t *&arr) {
-        addBlobTemplate(arr, templates::reset_cell);
+    inline void add_set_cell(std::uint8_t *&arr, std::uint8_t val) {
+        addBlobTemplate(arr, templates::set_cell, val);
+    }
+
+    inline void add_move_cell(std::uint8_t *&arr, std::uint32_t offset) {
+        addBlobTemplate(arr, templates::move_cell, offset);
     }
 }  // namespace blob

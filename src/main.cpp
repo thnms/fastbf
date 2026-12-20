@@ -2,6 +2,7 @@
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <stdexcept>
 
 #include <iostream>
@@ -29,6 +30,8 @@ struct BFInstruction {
     /*
     Custom opchars:
     r: reset (현재 cell을 0으로 만듦)
+    s: set (현재 cell을 length_or_distance로 설정함)
+    m: move (현재 cell을 length_or_distance만큼 오른쪽으로 옮김, 현재 cell은 0이 됨)
     */
     std::uint32_t length_or_distance = 0;
 };
@@ -41,17 +44,18 @@ bool isBFChar(char chr) {
 
 void parse(std::istream& file, std::vector<BFInstruction> &program) {
     // TODO: thnms - Remove patterns like >< and -+
+    // TODO: thnms - 더 많은 패턴 최적화([->+<](이동), [->+>+<<](오른쪽 2칸 모두로 이동) 등...)
 
-    char charBuffer;
-    char tmp;
-    while (file.get(charBuffer)) {
-        if (!isBFChar(charBuffer)) { continue; }
+    std::vector<std::size_t> loop_stack;
+    char chr;
+    while (file.get(chr)) {
+        if (!isBFChar(chr)) { continue; }
 
         BFInstruction inst;
-        inst.opchar = charBuffer;
+        inst.opchar = chr;
         inst.length_or_distance = 1;
         
-        switch (charBuffer) {
+        switch (chr) {
             case '.':
             case ',':
             case '?': {
@@ -60,39 +64,92 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
             }
 
             case '[': {
-                std::streampos pos = file.tellg();
-                if (file.get(tmp) && tmp == '-' && file.get(tmp) && tmp == '+' && file.get(tmp) && tmp == ']') {
-                    inst.opchar = 'r';
-                } else {
-                    file.clear();
-                    file.seekg(pos);
-                }
+                loop_stack.push_back(program.size());
                 program.push_back(inst);
                 break;
             }
+
             case ']': {
+                if (!loop_stack.empty()) {
+                    std::size_t open_idx = loop_stack.back();
+                    loop_stack.pop_back();
+                    auto instructions = std::span(program).subspan(open_idx + 1);
+
+                    if (instructions.size() == 1) {
+                        auto &i = instructions[0];
+                        if ((i.opchar == '+' || i.opchar == '-') && i.length_or_distance % 2 == 1) {
+                            program.resize(program.size() - 2);
+                            program.push_back({ .opchar = 'r', .length_or_distance = 1 });
+                            break;
+                        }
+                    }
+
+                    if (instructions.size() == 4) {
+                        if (instructions[0].opchar == '-' && instructions[2].opchar == '+' &&
+                            instructions[0].length_or_distance == 1 && instructions[2].length_or_distance == 1 &&
+                            instructions[1].length_or_distance == instructions[3].length_or_distance) {
+                            if (instructions[1].opchar == '>' && instructions[3].opchar == '<') {
+                                program.resize(open_idx);
+                                program.push_back({ .opchar = 'm', .length_or_distance = instructions[1].length_or_distance });
+                                break;
+                            } if (instructions[1].opchar == '<' && instructions[3].opchar == '>') {
+                                program.resize(open_idx);
+                                std::uint32_t d = instructions[1].length_or_distance % memory_size;
+                                program.push_back({ .opchar = 'm', .length_or_distance = static_cast<std::uint32_t>((memory_size - d) % memory_size) });
+                                break;
+                            }
+                        }
+                    }
+                }
                 program.push_back(inst);
                 break;
             }
 
             case '>':
-            case '<':
-            case '+':
-            case '-': {
-                inst.length_or_distance = 1;
-                bool found = false;
-                while (file.get(tmp)) {
-                if (!isBFChar(tmp)) { continue; }
-                if (tmp != charBuffer) {
-                    file.seekg(-1, std::ios::cur);
-                    found = true;
+            case '<': {
+                if (program.empty()) {
+                    program.push_back(inst);
                     break;
                 }
-                inst.length_or_distance++;
-                }
-                if (!found) { file.seekg(-1, std::ios::cur); }
 
-                program.push_back(inst);
+                BFInstruction &last_inst = program.back();
+                if (last_inst.opchar == inst.opchar) {
+                    last_inst.length_or_distance += inst.length_or_distance; // last_inst.length_or_distance++;
+                } else {
+                    program.push_back(inst);
+                }
+                break;
+            }
+
+            case '+':
+            case '-': {
+                if (program.empty()) {
+                    program.push_back(inst);
+                    break;
+                }
+
+                BFInstruction &last_inst = program.back();
+                if (last_inst.opchar == inst.opchar) {
+                    last_inst.length_or_distance += inst.length_or_distance; // last_inst.length_or_distance++;
+                    inst = last_inst;
+                } else if (last_inst.opchar == '-' || last_inst.opchar == '+') {
+                    last_inst.length_or_distance -= inst.length_or_distance;
+                    inst = last_inst;
+                } else {
+                    program.push_back(inst);
+                }
+
+                if (program.size() >= 2) {
+                    auto &i = program[program.size()-2]; // program[-2]
+                    if (i.opchar == 'r' || i.opchar == 's') {
+                        std::uint32_t base = (i.opchar == 'r') ? 0 : i.length_or_distance;
+                        i.opchar = 's';
+                        i.length_or_distance = static_cast<std::uint8_t>(
+                            inst.opchar == '+' ? base + inst.length_or_distance : base - inst.length_or_distance
+                        );
+                        program.resize(program.size() - 1);
+                    }
+                }
                 break;
             }
             default: {
@@ -112,7 +169,7 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
     }
 
     for (auto& inst : program) {
-        switch (inst.opchar) { // NOLINT(bugprone-switch-missing-default-case)
+        switch (inst.opchar) {
             case '+':
             case '-': {
                 std::int8_t amount;
@@ -179,9 +236,21 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
             }
 
             case 'r': {
-                blob::add_reset_cell(content);
+                blob::add_set_cell(content, 0);
                 break;
             }
+
+            case 's': {
+                blob::add_set_cell(content, inst.length_or_distance);
+                break;
+            }
+
+            case 'm': {
+                blob::add_move_cell(content, inst.length_or_distance % memory_size);
+                break;
+            }
+
+            default: break;
         }
     }
 
