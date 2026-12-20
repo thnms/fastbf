@@ -26,21 +26,28 @@ struct BrainfuckState {
     std::array<std::uint8_t, memory_size> memory{};
 };
 
-struct BFInstruction {
-    char opchar;
-    /*
-    Custom opchars:
-    r: reset (현재 cell을 0으로 만듦)
-    s: set (현재 cell을 length_or_distance로 설정함)
-    m: move (현재 cell을 length_or_distance만큼 오른쪽으로 옮김, 현재 cell은 0이 됨)
-    L: linear loop (현재 cell을 0으로 만들며 여러 오프셋에 factor * src를 더함)
-    F: scan right ([>>>...], step in 1..127)
-    B: scan left ([<<<...], step in 1..127)
-    I: guaranteed infinite loop when entered (detected by --trap-inf)
-    P: print constant string (index into const_strings, batched fwrite in JIT mode)
-    */
-    std::uint32_t length_or_distance = 0;
+enum class OpCode : std::uint8_t {
+    Add,         // mem[ptr] += static_cast<int8_t>(arg) (wrapped mod 256)
+    Set,         // mem[ptr] = static_cast<uint8_t>(arg) (0 covers reset)
+    Move,        // ptr += arg
+    MoveBack,    // ptr -= arg
+    Print,       // putchar(mem[ptr])
+    Input,       // mem[ptr] = getchar()
+    LoopStart,   // [
+    LoopEnd,     // ]
+    MoveCell,    // [->+<] / [-<+>], target offset in arg
+    LinearLoop,  // index into linear_loops
+    ScanRight,   // [>>>...], step in arg (1..127)
+    ScanLeft,    // [<<<...], step in arg (1..127)
+    TrapInfLoop, // guaranteed infinite loop trap (--trap-inf)
+    PrintString, // index into const_strings
 };
+
+struct Instruction {
+    OpCode op;
+    std::uint32_t arg = 0;
+};
+static_assert(sizeof(Instruction) == 8);
 
 using LinearLoop = std::vector<std::pair<std::int32_t, std::int8_t>>;
 
@@ -61,27 +68,28 @@ void print_const_string(const char* data, std::uint64_t len) {
     (void)std::fwrite(data, 1, len, stdout);
 }
 
-void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<LinearLoop> &linear_loops, bool trap_inf) {
+void parse(std::istream& file, std::vector<Instruction> &program, std::vector<LinearLoop> &linear_loops, bool trap_inf) {
     std::vector<std::size_t> loop_stack;
     char chr;
     while (file.get(chr)) {
         if (!isBFChar(chr)) { continue; }
 
-        BFInstruction inst;
-        inst.opchar = chr;
-        inst.length_or_distance = 1;
-        
         switch (chr) {
-            case '.':
-            case ',':
+            case '.': {
+                program.push_back({ .op = OpCode::Print, .arg = 1 });
+                break;
+            }
+            case ',': {
+                program.push_back({ .op = OpCode::Input, .arg = 1 });
+                break;
+            }
             case '?': {
-                program.push_back(inst);
                 break;
             }
 
             case '[': {
                 loop_stack.push_back(program.size());
-                program.push_back(inst);
+                program.push_back({ .op = OpCode::LoopStart, .arg = 1 });
                 break;
             }
 
@@ -96,21 +104,20 @@ void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<
                     std::int64_t pos = 0;
                     std::map<std::int32_t, std::int32_t> deltas;
                     for (const auto& body_inst : instructions) {
-                        switch (body_inst.opchar) {
-                            case '>': pos += body_inst.length_or_distance; break;
-                            case '<': pos -= body_inst.length_or_distance; break;
-                            case '+': deltas[static_cast<std::int32_t>(pos)] += static_cast<std::int32_t>(body_inst.length_or_distance); break;
-                            case '-': deltas[static_cast<std::int32_t>(pos)] -= static_cast<std::int32_t>(body_inst.length_or_distance); break;
+                        switch (body_inst.op) {
+                            case OpCode::Move: pos += body_inst.arg; break;
+                            case OpCode::MoveBack: pos -= body_inst.arg; break;
+                            case OpCode::Add: deltas[static_cast<std::int32_t>(pos)] += static_cast<std::int8_t>(body_inst.arg); break;
                             default: is_linear = false; break;
                         }
                         if (!is_linear) break;
                     }
 
                     if (is_linear && pos == 0) {
-                        std::int8_t self_delta = static_cast<std::int8_t>(deltas[0]);
+                        auto self_delta = static_cast<std::int8_t>(deltas[0]);
                         if (self_delta == 0 && trap_inf) {
                             program.resize(open_idx);
-                            program.push_back({ .opchar = 'I', .length_or_distance = 0 });
+                            program.push_back({ .op = OpCode::TrapInfLoop, .arg = 0 });
                             break;
                         }
                         if (self_delta == -1 || self_delta == 1) {
@@ -128,89 +135,80 @@ void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<
 
                             program.resize(open_idx);
                             if (loop_ops.empty()) {
-                                program.push_back({ .opchar = 'r', .length_or_distance = 0 });
+                                program.push_back({ .op = OpCode::Set, .arg = 0 });
                             } else {
                                 auto loop_idx = static_cast<std::uint32_t>(linear_loops.size());
                                 linear_loops.push_back(std::move(loop_ops));
-                                program.push_back({ .opchar = 'L', .length_or_distance = loop_idx });
+                                program.push_back({ .op = OpCode::LinearLoop, .arg = loop_idx });
                             }
                             break;
                         }
                     }
 
                     if (instructions.size() == 1) {
-                        auto &i = instructions[0];
-                        if ((i.opchar == '+' || i.opchar == '-') && i.length_or_distance % 2 == 1) {
-                            program.resize(program.size() - 2);
-                            program.push_back({ .opchar = 'r', .length_or_distance = 0 });
+                        const auto& inner = instructions[0];
+                        if (inner.op == OpCode::Add && (inner.arg & 1U) == 1U) {
+                            program.resize(open_idx);
+                            program.push_back({ .op = OpCode::Set, .arg = 0 });
                             break;
                         }
-                        if ((i.opchar == '>' || i.opchar == '<') &&
-                            i.length_or_distance >= 1 && i.length_or_distance <= 127) {
-                            char scan_op = (i.opchar == '>') ? 'F' : 'B';
-                            std::uint32_t step = i.length_or_distance;
+                        if ((inner.op == OpCode::Move || inner.op == OpCode::MoveBack) &&
+                            inner.arg >= 1 && inner.arg <= 127) {
+                            OpCode scan_op = (inner.op == OpCode::Move) ? OpCode::ScanRight : OpCode::ScanLeft;
+                            std::uint32_t step = inner.arg;
                             program.resize(open_idx);
-                            program.push_back({ .opchar = scan_op, .length_or_distance = step });
+                            program.push_back({ .op = scan_op, .arg = step });
                             break;
                         }
                     }
                 }
-                program.push_back(inst);
+                program.push_back({ .op = OpCode::LoopEnd, .arg = 1 });
                 break;
             }
 
             case '>':
             case '<': {
+                OpCode move_op = (chr == '>') ? OpCode::Move : OpCode::MoveBack;
                 if (program.empty()) {
-                    program.push_back(inst);
+                    program.push_back({ .op = move_op, .arg = 1 });
                     break;
                 }
 
-                BFInstruction &last_inst = program.back();
-                if (last_inst.opchar == inst.opchar) {
-                    last_inst.length_or_distance += inst.length_or_distance;
-                } else if (last_inst.opchar == '>' || last_inst.opchar == '<') {
-                    if (last_inst.length_or_distance == inst.length_or_distance) {
+                Instruction& last_inst = program.back();
+                if (last_inst.op == move_op) {
+                    last_inst.arg += 1;
+                } else if (last_inst.op == OpCode::Move || last_inst.op == OpCode::MoveBack) {
+                    if (last_inst.arg == 1) {
                         program.pop_back();
-                    } else if (last_inst.length_or_distance > inst.length_or_distance) {
-                        last_inst.length_or_distance -= inst.length_or_distance;
                     } else {
-                        last_inst.opchar = inst.opchar;
-                        last_inst.length_or_distance = inst.length_or_distance - last_inst.length_or_distance;
+                        last_inst.arg -= 1;
                     }
                 } else {
-                    program.push_back(inst);
+                    program.push_back({ .op = move_op, .arg = 1 });
                 }
                 break;
             }
 
             case '+':
             case '-': {
+                auto delta = static_cast<std::uint8_t>((chr == '+') ? 1 : -1);
                 if (program.empty()) {
-                    program.push_back(inst);
+                    program.push_back({ .op = OpCode::Add, .arg = delta });
                     break;
                 }
 
-                BFInstruction &last_inst = program.back();
-                if (last_inst.opchar == inst.opchar) {
-                    last_inst.length_or_distance += inst.length_or_distance;
-                } else if (last_inst.opchar == '+' || last_inst.opchar == '-') {
-                    if (last_inst.length_or_distance == inst.length_or_distance) {
+                Instruction& last_inst = program.back();
+                if (last_inst.op == OpCode::Add) {
+                    auto next = static_cast<std::uint8_t>(static_cast<std::uint8_t>(last_inst.arg) + delta);
+                    if (next == 0) {
                         program.pop_back();
-                    } else if (last_inst.length_or_distance > inst.length_or_distance) {
-                        last_inst.length_or_distance -= inst.length_or_distance;
                     } else {
-                        last_inst.opchar = inst.opchar;
-                        last_inst.length_or_distance = inst.length_or_distance - last_inst.length_or_distance;
+                        last_inst.arg = next;
                     }
-                } else if (last_inst.opchar == 'r' || last_inst.opchar == 's') {
-                    std::uint32_t base = (last_inst.opchar == 'r') ? 0 : last_inst.length_or_distance;
-                    last_inst.opchar = 's';
-                    last_inst.length_or_distance = static_cast<std::uint8_t>(
-                        inst.opchar == '+' ? base + inst.length_or_distance : base - inst.length_or_distance
-                    );
+                } else if (last_inst.op == OpCode::Set) {
+                    last_inst.arg = static_cast<std::uint8_t>(static_cast<std::uint8_t>(last_inst.arg) + delta);
                 } else {
-                    program.push_back(inst);
+                    program.push_back({ .op = OpCode::Add, .arg = delta });
                 }
                 break;
             }
@@ -221,12 +219,12 @@ void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<
     }
 }
 
-void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops) {
+void optimize(std::vector<Instruction>& program, const std::vector<LinearLoop>& linear_loops) {
     // Runs lightweight peephole + block-level constant propagation passes directly on the instruction vector.
     bool changed = true;
     while (changed) {
         changed = false;
-        std::vector<BFInstruction> out;
+        std::vector<Instruction> out;
         out.reserve(program.size());
 
         std::int32_t ptr = 0;
@@ -238,138 +236,150 @@ void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>
         };
 
         for (std::size_t idx = 0; idx < program.size(); ++idx) {
-            BFInstruction cur = program[idx];
+            Instruction cur = program[idx];
 
             // Drop zero-length moves / adds
-            if ((cur.opchar == '>' || cur.opchar == '<' || cur.opchar == '+' || cur.opchar == '-') &&
-                cur.length_or_distance == 0) {
+            if ((cur.op == OpCode::Move || cur.op == OpCode::MoveBack || cur.op == OpCode::Add) &&
+                cur.arg == 0) {
                 changed = true;
                 continue;
             }
 
             // Track block-level relative pointer and known cell values
-            if (cur.opchar == '>') {
-                std::int64_t next = static_cast<std::int64_t>(ptr) + static_cast<std::int64_t>(cur.length_or_distance);
-                ptr = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
-            } else if (cur.opchar == '<') {
-                std::int64_t next = static_cast<std::int64_t>(ptr) - static_cast<std::int64_t>(cur.length_or_distance);
-                std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
-                if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
-                ptr = static_cast<std::int32_t>(mod);
-            } else if (cur.opchar == 'r') {
-                if (auto it = known.find(ptr); it != known.end() && it->second == 0) {
-                    changed = true;
-                    continue;
+            switch (cur.op) {
+                case OpCode::Move: {
+                    std::int64_t next = static_cast<std::int64_t>(ptr) + static_cast<std::int64_t>(cur.arg);
+                    ptr = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
+                    break;
                 }
-                known[ptr] = 0;
-            } else if (cur.opchar == 's') {
-                auto val = static_cast<std::uint8_t>(cur.length_or_distance);
-                if (auto it = known.find(ptr); it != known.end() && it->second == val) {
-                    changed = true;
-                    continue;
+                case OpCode::MoveBack: {
+                    std::int64_t next = static_cast<std::int64_t>(ptr) - static_cast<std::int64_t>(cur.arg);
+                    std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
+                    if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+                    ptr = static_cast<std::int32_t>(mod);
+                    break;
                 }
-                known[ptr] = val;
-            } else if (cur.opchar == '+' || cur.opchar == '-') {
-                if (auto it = known.find(ptr); it != known.end()) {
-                    std::uint8_t delta = (cur.opchar == '+')
-                        ? static_cast<std::uint8_t>(cur.length_or_distance)
-                        : static_cast<std::uint8_t>(-cur.length_or_distance);
-                    it->second = static_cast<std::uint8_t>(it->second + delta);
-                }
-            } else if (cur.opchar == 'L') {
-                const auto& ops = linear_loops[cur.length_or_distance];
-                if (auto it = known.find(ptr); it != known.end()) {
-                    std::uint8_t src = it->second;
-                    if (src == 0) {
+                case OpCode::Set: {
+                    auto val = static_cast<std::uint8_t>(cur.arg);
+                    if (auto it = known.find(ptr); it != known.end() && it->second == val) {
                         changed = true;
                         continue;
                     }
-                    // Expand linear loop with known source constant into reset + constant adds
-                    out.push_back({ .opchar = 'r', .length_or_distance = 0 });
-                    known[ptr] = 0;
-                    std::int64_t rel_pos = 0;
-                    for (const auto& [offset, factor] : ops) {
-                        std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
-                        if (move_delta > 0) {
-                            out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(move_delta) });
-                        } else if (move_delta < 0) {
-                            out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(-move_delta) });
+                    known[ptr] = val;
+                    break;
+                }
+                case OpCode::Add: {
+                    if (auto it = known.find(ptr); it != known.end()) {
+                        it->second = static_cast<std::uint8_t>(it->second + static_cast<std::uint8_t>(cur.arg));
+                    }
+                    break;
+                }
+                case OpCode::LinearLoop: {
+                    const auto& ops = linear_loops[cur.arg];
+                    if (auto it = known.find(ptr); it != known.end()) {
+                        std::uint8_t src = it->second;
+                        if (src == 0) {
+                            changed = true;
+                            continue;
                         }
-                        rel_pos = offset;
+                        // Expand linear loop with known source constant into reset + constant adds
+                        out.push_back({ .op = OpCode::Set, .arg = 0 });
+                        known[ptr] = 0;
+                        std::int64_t rel_pos = 0;
+                        for (const auto& [offset, factor] : ops) {
+                            std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
+                            if (move_delta > 0) {
+                                out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(move_delta) });
+                            } else if (move_delta < 0) {
+                                out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(-move_delta) });
+                            }
+                            rel_pos = offset;
 
-                        auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
-                        auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
-                        if (add_val != 0) {
-                            out.push_back({ .opchar = '+', .length_or_distance = add_val });
-                            if (auto tit = known.find(target_off); tit != known.end()) {
-                                tit->second = static_cast<std::uint8_t>(tit->second + add_val);
+                            auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
+                            auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
+                            if (add_val != 0) {
+                                out.push_back({ .op = OpCode::Add, .arg = add_val });
+                                if (auto tit = known.find(target_off); tit != known.end()) {
+                                    tit->second = static_cast<std::uint8_t>(tit->second + add_val);
+                                }
                             }
                         }
+                        if (rel_pos > 0) {
+                            out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(rel_pos) });
+                        } else if (rel_pos < 0) {
+                            out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(-rel_pos) });
+                        }
+                        changed = true;
+                        continue;
                     }
-                    if (rel_pos > 0) {
-                        out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(rel_pos) });
-                    } else if (rel_pos < 0) {
-                        out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(-rel_pos) });
+                    // Unknown source: src becomes 0, all targets become unknown
+                    known[ptr] = 0;
+                    for (const auto& [offset, factor] : ops) {
+                        (void)factor;
+                        auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
+                        known.erase(target_off);
                     }
-                    changed = true;
-                    continue;
+                    break;
                 }
-                // Unknown source: src becomes 0, all targets become unknown
-                known[ptr] = 0;
-                for (const auto& [offset, factor] : ops) {
-                    (void)factor;
-                    auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
-                    known.erase(target_off);
+                case OpCode::ScanRight:
+                case OpCode::ScanLeft: {
+                    if (known.contains(ptr) && known[ptr] == 0) {
+                        changed = true;
+                        continue;
+                    }
+                    reset_known();
+                    break;
                 }
-            } else if ((cur.opchar == 'F' || cur.opchar == 'B') &&
-                       known.contains(ptr) && known[ptr] == 0) {
-                changed = true;
-                continue;
-            } else if (cur.opchar == '[' && known.contains(ptr) && known[ptr] == 0) {
-                std::size_t depth = 1;
-                std::size_t j = idx + 1;
-                while (j < program.size() && depth > 0) {
-                    if (program[j].opchar == '[') depth++;
-                    else if (program[j].opchar == ']') depth--;
-                    j++;
+                case OpCode::LoopStart: {
+                    if (known.contains(ptr) && known[ptr] == 0) {
+                        std::size_t depth = 1;
+                        std::size_t j = idx + 1;
+                        while (j < program.size() && depth > 0) {
+                            if (program[j].op == OpCode::LoopStart) depth++;
+                            else if (program[j].op == OpCode::LoopEnd) depth--;
+                            j++;
+                        }
+                        if (depth == 0) {
+                            idx = j - 1;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    reset_known();
+                    break;
                 }
-                if (depth == 0) {
-                    idx = j - 1;
-                    changed = true;
-                    continue;
+                case OpCode::Input:
+                case OpCode::LoopEnd:
+                case OpCode::TrapInfLoop:
+                case OpCode::MoveCell: {
+                    reset_known();
+                    break;
                 }
-                reset_known();
-            } else if (cur.opchar == ',' || cur.opchar == '[' || cur.opchar == ']' ||
-                       cur.opchar == 'F' || cur.opchar == 'B' || cur.opchar == 'I' || cur.opchar == 'm') {
-                reset_known();
+                case OpCode::Print:
+                case OpCode::PrintString: {
+                    break;
+                }
             }
 
             if (!out.empty()) {
-                BFInstruction& prev = out.back();
+                Instruction& prev = out.back();
 
-                // Dead store / fold r/s followed by r/s or +/-
-                if (prev.opchar == 'r' || prev.opchar == 's') {
-                    std::uint8_t prev_val = (prev.opchar == 'r') ? 0 : static_cast<std::uint8_t>(prev.length_or_distance);
-
-                    if (cur.opchar == 'r' || cur.opchar == 's') {
+                // Dead store / fold Set followed by Set or Add
+                if (prev.op == OpCode::Set) {
+                    if (cur.op == OpCode::Set) {
                         prev = cur;
                         changed = true;
                         continue;
                     }
-                    if (cur.opchar == '+' || cur.opchar == '-') {
-                        std::uint8_t delta = (cur.opchar == '+')
-                            ? static_cast<std::uint8_t>(cur.length_or_distance)
-                            : static_cast<std::uint8_t>(-cur.length_or_distance);
-                        auto next_val = static_cast<std::uint8_t>(prev_val + delta);
-                        prev.opchar = (next_val == 0) ? 'r' : 's';
-                        prev.length_or_distance = next_val;
+                    if (cur.op == OpCode::Add) {
+                        prev.arg = static_cast<std::uint8_t>(static_cast<std::uint8_t>(prev.arg) + static_cast<std::uint8_t>(cur.arg));
                         changed = true;
                         continue;
                     }
                 }
 
-                // Linear loop L leaves current cell at 0, so a following 'r' is redundant
-                if (prev.opchar == 'L' && cur.opchar == 'r') {
+                // Linear loop leaves current cell at 0, so a following Set(0) is redundant
+                if (prev.op == OpCode::LinearLoop && cur.op == OpCode::Set && cur.arg == 0) {
                     changed = true;
                     continue;
                 }
@@ -382,14 +392,14 @@ void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>
     }
 }
 
-void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_output) {
+void partial_eval(std::vector<Instruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_output) {
     constexpr std::uint64_t max_steps = 1'000'000;
     std::vector<std::size_t> jump(program.size(), 0);
     std::vector<std::size_t> stack;
     for (std::size_t i = 0; i < program.size(); ++i) {
-        if (program[i].opchar == '[') {
+        if (program[i].op == OpCode::LoopStart) {
             stack.push_back(i);
-        } else if (program[i].opchar == ']') {
+        } else if (program[i].op == OpCode::LoopEnd) {
             if (stack.empty()) {
                 return;
             }
@@ -418,43 +428,35 @@ void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearL
         const auto& inst = program[pc];
         steps++;
 
-        switch (inst.opchar) {
-            case '+': {
-                tape[ptr] = static_cast<std::uint8_t>(tape[ptr] + static_cast<std::uint8_t>(inst.length_or_distance));
+        switch (inst.op) {
+            case OpCode::Add: {
+                tape[ptr] = static_cast<std::uint8_t>(tape[ptr] + static_cast<std::uint8_t>(inst.arg));
                 break;
             }
-            case '-': {
-                tape[ptr] = static_cast<std::uint8_t>(tape[ptr] - static_cast<std::uint8_t>(inst.length_or_distance));
+            case OpCode::Move: {
+                ptr = (ptr + inst.arg) % memory_size;
                 break;
             }
-            case '>': {
-                ptr = (ptr + inst.length_or_distance) % memory_size;
-                break;
-            }
-            case '<': {
-                std::size_t shift = inst.length_or_distance % memory_size;
+            case OpCode::MoveBack: {
+                std::size_t shift = inst.arg % memory_size;
                 ptr = (ptr + memory_size - shift) % memory_size;
                 break;
             }
-            case 'r': {
-                tape[ptr] = 0;
+            case OpCode::Set: {
+                tape[ptr] = static_cast<std::uint8_t>(inst.arg);
                 break;
             }
-            case 's': {
-                tape[ptr] = static_cast<std::uint8_t>(inst.length_or_distance);
-                break;
-            }
-            case 'm': {
-                std::size_t target = (ptr + inst.length_or_distance) % memory_size;
+            case OpCode::MoveCell: {
+                std::size_t target = (ptr + inst.arg) % memory_size;
                 tape[target] = static_cast<std::uint8_t>(tape[target] + tape[ptr]);
                 tape[ptr] = 0;
                 break;
             }
-            case 'L': {
+            case OpCode::LinearLoop: {
                 std::uint8_t src = tape[ptr];
                 tape[ptr] = 0;
                 if (src != 0) {
-                    for (const auto& [offset, factor] : linear_loops[inst.length_or_distance]) {
+                    for (const auto& [offset, factor] : linear_loops[inst.arg]) {
                         auto pos_off = blob::normalize_offset(offset);
                         std::size_t target = (ptr + pos_off) % memory_size;
                         auto delta = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
@@ -463,43 +465,43 @@ void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearL
                 }
                 break;
             }
-            case 'F': {
-                std::size_t step = inst.length_or_distance % memory_size;
+            case OpCode::ScanRight: {
+                std::size_t step = inst.arg % memory_size;
                 while (tape[ptr] != 0) {
                     if (++steps >= max_steps) return;
                     ptr = (ptr + step) % memory_size;
                 }
                 break;
             }
-            case 'B': {
-                std::size_t step = inst.length_or_distance % memory_size;
+            case OpCode::ScanLeft: {
+                std::size_t step = inst.arg % memory_size;
                 while (tape[ptr] != 0) {
                     if (++steps >= max_steps) return;
                     ptr = (ptr + memory_size - step) % memory_size;
                 }
                 break;
             }
-            case '[': {
+            case OpCode::LoopStart: {
                 if (tape[ptr] == 0) {
                     pc = jump[pc];
                 }
                 break;
             }
-            case ']': {
+            case OpCode::LoopEnd: {
                 if (tape[ptr] != 0) {
                     pc = jump[pc];
                 }
                 break;
             }
-            case '.': {
+            case OpCode::Print: {
                 if (!no_output) {
                     output.push_back(tape[ptr]);
                 }
                 break;
             }
-            case ',':
-            case 'I':
-            default: {
+            case OpCode::Input:
+            case OpCode::TrapInfLoop:
+            case OpCode::PrintString: {
                 return;
             }
         }
@@ -514,18 +516,18 @@ void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearL
     if (!no_output && !output.empty()) {
         program.reserve(output.size() * 2);
         for (std::uint8_t ch : output) {
-            program.push_back({ .opchar = 's', .length_or_distance = ch });
-            program.push_back({ .opchar = '.', .length_or_distance = 1 });
+            program.push_back({ .op = OpCode::Set, .arg = ch });
+            program.push_back({ .op = OpCode::Print, .arg = 1 });
         }
     }
 }
 
-void batch_const_outputs(std::vector<BFInstruction>& program, std::vector<std::string>& const_strings, bool no_output) {
+void batch_const_outputs(std::vector<Instruction>& program, std::vector<std::string>& const_strings, bool no_output) {
     if (no_output) {
         return;
     }
 
-    std::vector<BFInstruction> out;
+    std::vector<Instruction> out;
     out.reserve(program.size());
 
     std::size_t idx = 0;
@@ -537,8 +539,8 @@ void batch_const_outputs(std::vector<BFInstruction>& program, std::vector<std::s
         while (run_end + 1 < program.size()) {
             const auto& set_inst = program[run_end];
             const auto& dot_inst = program[run_end + 1];
-            if ((set_inst.opchar == 'r' || set_inst.opchar == 's') && dot_inst.opchar == '.') {
-                auto val = (set_inst.opchar == 'r') ? std::uint8_t{0} : static_cast<std::uint8_t>(set_inst.length_or_distance);
+            if (set_inst.op == OpCode::Set && dot_inst.op == OpCode::Print) {
+                auto val = static_cast<std::uint8_t>(set_inst.arg);
                 buf.push_back(static_cast<char>(val));
                 last_val = val;
                 run_end += 2;
@@ -550,8 +552,8 @@ void batch_const_outputs(std::vector<BFInstruction>& program, std::vector<std::s
         if (buf.size() >= 2) {
             auto str_idx = static_cast<std::uint32_t>(const_strings.size());
             const_strings.push_back(std::move(buf));
-            out.push_back({ .opchar = 'P', .length_or_distance = str_idx });
-            out.push_back({ .opchar = (last_val == 0) ? 'r' : 's', .length_or_distance = last_val });
+            out.push_back({ .op = OpCode::PrintString, .arg = str_idx });
+            out.push_back({ .op = OpCode::Set, .arg = last_val });
             idx = run_end;
         } else {
             out.push_back(program[idx]);
@@ -562,7 +564,7 @@ void batch_const_outputs(std::vector<BFInstruction>& program, std::vector<std::s
     program = std::move(out);
 }
 
-std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, const std::vector<std::string>& const_strings, bool is_aot = false, bool no_output = false) {
+std::uint64_t write_bf(JitFunction& jfn, std::vector<Instruction>& program, const std::vector<LinearLoop>& linear_loops, const std::vector<std::string>& const_strings, bool is_aot = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
 
@@ -602,42 +604,33 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
     };
 
     for (auto& inst : program) {
-        switch (inst.opchar) {
-            case '+':
-            case '-': {
-                std::uint8_t delta = (inst.opchar == '+')
-                    ? static_cast<std::uint8_t>(inst.length_or_distance)
-                    : static_cast<std::uint8_t>(-inst.length_or_distance);
+        switch (inst.op) {
+            case OpCode::Add: {
                 auto& op = pending[ptr_off];
-                op.value = static_cast<std::uint8_t>(op.value + delta);
+                op.value = static_cast<std::uint8_t>(op.value + static_cast<std::uint8_t>(inst.arg));
                 break;
             }
 
-            case '>': {
-                std::int64_t next = static_cast<std::int64_t>(ptr_off) + static_cast<std::int64_t>(inst.length_or_distance);
+            case OpCode::Move: {
+                std::int64_t next = static_cast<std::int64_t>(ptr_off) + static_cast<std::int64_t>(inst.arg);
                 ptr_off = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
                 break;
             }
 
-            case '<': {
-                std::int64_t next = static_cast<std::int64_t>(ptr_off) - static_cast<std::int64_t>(inst.length_or_distance);
+            case OpCode::MoveBack: {
+                std::int64_t next = static_cast<std::int64_t>(ptr_off) - static_cast<std::int64_t>(inst.arg);
                 std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
                 if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
                 ptr_off = static_cast<std::int32_t>(mod);
                 break;
             }
 
-            case 'r': {
-                pending[ptr_off] = { .is_set = true, .value = 0 };
+            case OpCode::Set: {
+                pending[ptr_off] = { .is_set = true, .value = static_cast<std::uint8_t>(inst.arg) };
                 break;
             }
 
-            case 's': {
-                pending[ptr_off] = { .is_set = true, .value = static_cast<std::uint8_t>(inst.length_or_distance) };
-                break;
-            }
-
-            case '.': {
+            case OpCode::Print: {
                 flush_pending();
                 if (!no_output) {
                     blob::add_print(content);
@@ -645,13 +638,13 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 break;
             }
 
-            case ',': {
+            case OpCode::Input: {
                 flush_pending();
                 blob::add_input(content);
                 break;
             }
 
-            case '[': {
+            case OpCode::LoopStart: {
                 flush_pending();
                 loop_stack.push_back(content - jfn.content);
                 // 임시 값
@@ -659,7 +652,7 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 break;
             }
 
-            case ']': {
+            case OpCode::LoopEnd: {
                 flush_pending();
                 if (loop_stack.empty()) {
                     throw std::runtime_error("일치하는 대괄호가 없습니다.");
@@ -684,40 +677,40 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 break;
             }
 
-            case 'm': {
+            case OpCode::MoveCell: {
                 flush_pending();
-                blob::add_move_cell(content, inst.length_or_distance % memory_size);
+                blob::add_move_cell(content, inst.arg % memory_size);
                 break;
             }
 
-            case 'L': {
+            case OpCode::LinearLoop: {
                 flush_pending();
-                blob::emit_linear_loop(content, linear_loops[inst.length_or_distance]);
+                blob::emit_linear_loop(content, linear_loops[inst.arg]);
                 break;
             }
 
-            case 'F': {
+            case OpCode::ScanRight: {
                 flush_pending();
-                blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
+                blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.arg));
                 break;
             }
 
-            case 'B': {
+            case OpCode::ScanLeft: {
                 flush_pending();
-                blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
+                blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.arg));
                 break;
             }
 
-            case 'I': {
+            case OpCode::TrapInfLoop: {
                 flush_pending();
                 blob::emit_infinite_loop_trap(content, reinterpret_cast<std::uint64_t>(&on_infinite_loop));
                 break;
             }
 
-            case 'P': {
+            case OpCode::PrintString: {
                 flush_pending();
                 if (!no_output) {
-                    const auto& str = const_strings[inst.length_or_distance];
+                    const auto& str = const_strings[inst.arg];
                     if (is_aot) {
                         for (char ch : str) {
                             blob::add_set_cell(content, static_cast<std::uint8_t>(ch));
@@ -734,8 +727,6 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 }
                 break;
             }
-
-            default: break;
         }
     }
 
@@ -823,7 +814,7 @@ int main(int argc, char *argv[]) {
     JitFunction jfn(jit_function_size); // 5 MiB
     std::size_t len;
     {
-        std::vector<BFInstruction> program{};
+        std::vector<Instruction> program{};
         std::vector<LinearLoop> linear_loops{};
         std::vector<std::string> const_strings{};
         try {
