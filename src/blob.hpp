@@ -8,6 +8,9 @@
 #include <vector>
 
 namespace blob {
+    constexpr std::size_t tape_size = 65536;
+    constexpr bool tape_is_u16 = (tape_size == 65536);
+
     template <typename T>
     concept Patchable = std::is_trivially_copyable_v<T>;
 
@@ -238,23 +241,63 @@ namespace blob {
         addBlobTemplate(arr, templates::add, val);
     }
 
+    inline void emit_bytes(std::uint8_t *&arr, std::initializer_list<std::uint8_t> bytes) {
+        for (std::uint8_t b : bytes) {
+            *arr++ = b;
+        }
+    }
+
+    inline std::uint32_t normalize_offset(std::int32_t rel_offset) {
+        std::int32_t mod = rel_offset % static_cast<std::int32_t>(tape_size);
+        if (mod < 0) mod += static_cast<std::int32_t>(tape_size);
+        return static_cast<std::uint32_t>(mod);
+    }
+
     inline void add_move(std::uint8_t *&arr, uint32_t val) {
-        val %= 30000;
+        val %= tape_size;
         if (val == 0) return;
-        if (val <= 127) {
-            addBlobTemplate(arr, templates::move_imm8, static_cast<std::uint8_t>(val));
+        if constexpr (tape_is_u16) {
+            if (val <= 127) {
+                // add r14d, imm8
+                emit_bytes(arr, { 0x41, 0x83, 0xC6, static_cast<std::uint8_t>(val) });
+            } else {
+                // add r14d, imm32
+                emit_bytes(arr, { 0x41, 0x81, 0xC6 });
+                std::memcpy(arr, &val, sizeof(val));
+                arr += sizeof(val);
+            }
+            // movzx r14d, r14w
+            emit_bytes(arr, { 0x45, 0x0F, 0xB7, 0xF6 });
         } else {
-            addBlobTemplate(arr, templates::move, val);
+            if (val <= 127) {
+                addBlobTemplate(arr, templates::move_imm8, static_cast<std::uint8_t>(val));
+            } else {
+                addBlobTemplate(arr, templates::move, val);
+            }
         }
     }
 
     inline void add_move_back(std::uint8_t *&arr, uint32_t val) {
-        val %= 30000;
+        val %= tape_size;
         if (val == 0) return;
-        if (val <= 127) {
-            addBlobTemplate(arr, templates::move_back_imm8, static_cast<std::uint8_t>(val));
+        if constexpr (tape_is_u16) {
+            if (val <= 127) {
+                // sub r14d, imm8
+                emit_bytes(arr, { 0x41, 0x83, 0xEE, static_cast<std::uint8_t>(val) });
+            } else {
+                // sub r14d, imm32
+                emit_bytes(arr, { 0x41, 0x81, 0xEE });
+                std::memcpy(arr, &val, sizeof(val));
+                arr += sizeof(val);
+            }
+            // movzx r14d, r14w
+            emit_bytes(arr, { 0x45, 0x0F, 0xB7, 0xF6 });
         } else {
-            addBlobTemplate(arr, templates::move_back, val);
+            if (val <= 127) {
+                addBlobTemplate(arr, templates::move_back_imm8, static_cast<std::uint8_t>(val));
+            } else {
+                addBlobTemplate(arr, templates::move_back, val);
+            }
         }
     }
 
@@ -290,41 +333,61 @@ namespace blob {
         addBlobTemplate(arr, templates::move_cell, offset);
     }
 
-    inline void emit_bytes(std::uint8_t *&arr, std::initializer_list<std::uint8_t> bytes) {
-        for (std::uint8_t b : bytes) {
-            *arr++ = b;
+    inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step) {
+        if constexpr (tape_is_u16) {
+            // cmp byte [rbx+r14], 0; je +15
+            // .loop: add r14d, step; movzx r14d, r14w; cmp byte [rbx+r14], 0; jne -15
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x0F,
+                0x41, 0x83, 0xC6, step,
+                0x45, 0x0F, 0xB7, 0xF6,
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x75, 0xF1,
+            });
+        } else {
+            // cmp byte [rbx+r14], 0; je +29
+            // .loop: add r14d, step; lea edx, [r14-30000]; cmp r14d, 30000; cmovae r14d, edx
+            // cmp byte [rbx+r14], 0; jne -29
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x1D,
+                0x41, 0x83, 0xC6, step,
+                0x41, 0x8D, 0x96, 0xD0, 0x8A, 0xFF, 0xFF,
+                0x41, 0x81, 0xFE, 0x30, 0x75, 0x00, 0x00,
+                0x44, 0x0F, 0x43, 0xF2,
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x75, 0xE3,
+            });
         }
     }
 
-    inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step) {
-        // cmp byte [rbx+r14], 0; je +29
-        // .loop: add r14d, step; lea edx, [r14-30000]; cmp r14d, 30000; cmovae r14d, edx
-        // cmp byte [rbx+r14], 0; jne -29
-        emit_bytes(arr, {
-            0x42, 0x80, 0x3C, 0x33, 0x00,
-            0x74, 0x1D,
-            0x41, 0x83, 0xC6, step,
-            0x41, 0x8D, 0x96, 0xD0, 0x8A, 0xFF, 0xFF,
-            0x41, 0x81, 0xFE, 0x30, 0x75, 0x00, 0x00,
-            0x44, 0x0F, 0x43, 0xF2,
-            0x42, 0x80, 0x3C, 0x33, 0x00,
-            0x75, 0xE3,
-        });
-    }
-
     inline void emit_scan_left_imm8(std::uint8_t *&arr, std::uint8_t step) {
-        // cmp byte [rbx+r14], 0; je +22
-        // .loop: sub r14d, step; lea edx, [r14+30000]; cmovc r14d, edx
-        // cmp byte [rbx+r14], 0; jne -22
-        emit_bytes(arr, {
-            0x42, 0x80, 0x3C, 0x33, 0x00,
-            0x74, 0x16,
-            0x41, 0x83, 0xEE, step,
-            0x41, 0x8D, 0x96, 0x30, 0x75, 0x00, 0x00,
-            0x44, 0x0F, 0x42, 0xF2,
-            0x42, 0x80, 0x3C, 0x33, 0x00,
-            0x75, 0xEA,
-        });
+        if constexpr (tape_is_u16) {
+            // cmp byte [rbx+r14], 0; je +15
+            // .loop: sub r14d, step; movzx r14d, r14w; cmp byte [rbx+r14], 0; jne -15
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x0F,
+                0x41, 0x83, 0xEE, step,
+                0x45, 0x0F, 0xB7, 0xF6,
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x75, 0xF1,
+            });
+        } else {
+            // cmp byte [rbx+r14], 0; je +22
+            // .loop: sub r14d, step; lea edx, [r14+30000]; cmovc r14d, edx
+            // cmp byte [rbx+r14], 0; jne -22
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x16,
+                0x41, 0x83, 0xEE, step,
+                0x41, 0x8D, 0x96, 0x30, 0x75, 0x00, 0x00,
+                0x44, 0x0F, 0x42, 0xF2,
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x75, 0xEA,
+            });
+        }
     }
 
     inline void emit_wrap_offset(std::uint8_t *&arr, std::uint32_t pos_offset) {
@@ -336,18 +399,17 @@ namespace blob {
             std::memcpy(arr, &pos_offset, sizeof(pos_offset));
             arr += sizeof(pos_offset);
         }
-        // lea eax, [rdx - 30000]
-        emit_bytes(arr, { 0x8D, 0x82, 0xD0, 0x8A, 0xFF, 0xFF });
-        // cmp edx, 30000
-        emit_bytes(arr, { 0x81, 0xFA, 0x30, 0x75, 0x00, 0x00 });
-        // cmovae edx, eax
-        emit_bytes(arr, { 0x0F, 0x43, 0xD0 });
-    }
-
-    inline std::uint32_t normalize_offset(std::int32_t rel_offset) {
-        std::int32_t mod = rel_offset % 30000;
-        if (mod < 0) mod += 30000;
-        return static_cast<std::uint32_t>(mod);
+        if constexpr (tape_is_u16) {
+            // movzx edx, dx
+            emit_bytes(arr, { 0x0F, 0xB7, 0xD2 });
+        } else {
+            // lea eax, [rdx - 30000]
+            emit_bytes(arr, { 0x8D, 0x82, 0xD0, 0x8A, 0xFF, 0xFF });
+            // cmp edx, 30000
+            emit_bytes(arr, { 0x81, 0xFA, 0x30, 0x75, 0x00, 0x00 });
+            // cmovae edx, eax
+            emit_bytes(arr, { 0x0F, 0x43, 0xD0 });
+        }
     }
 
     inline void emit_add_at_offset(std::uint8_t *&arr, std::int32_t rel_offset, std::int8_t val) {

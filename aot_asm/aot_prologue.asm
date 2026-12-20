@@ -1,6 +1,6 @@
 BITS 64
 section .bss
-    everything: resb 30000
+    everything: resb 65536
 section .text
     global main
     extern putchar, getchar

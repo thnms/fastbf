@@ -20,7 +20,7 @@
 #include "blob.hpp"
 
 constexpr std::size_t jit_function_size = static_cast<const std::size_t>(64 * 1024 * 1024 * 5); // 5 MiB
-constexpr std::size_t memory_size = 30000;
+constexpr std::size_t memory_size = blob::tape_size;
 
 struct BrainfuckState {
     std::array<std::uint8_t, memory_size> memory{};
