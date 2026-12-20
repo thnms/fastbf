@@ -37,6 +37,7 @@ struct BFInstruction {
     F: scan right ([>>>...], step in 1..127)
     B: scan left ([<<<...], step in 1..127)
     I: guaranteed infinite loop when entered (detected by --trap-inf)
+    P: print constant string (index into const_strings, batched fwrite in JIT mode)
     */
     std::uint32_t length_or_distance = 0;
 };
@@ -54,6 +55,10 @@ void on_infinite_loop(std::uint64_t cell_index) {
               << "\x1b[33m무한 루프가 감지되어 실행을 중단했습니다.\x1b[0m "
               << "(\x1b[36m셀 위치: " << cell_index << "\x1b[0m)\n";
     std::exit(1);
+}
+
+void print_const_string(const char* data, std::uint64_t len) {
+    (void)std::fwrite(data, 1, len, stdout);
 }
 
 void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<LinearLoop> &linear_loops, bool trap_inf) {
@@ -515,11 +520,53 @@ void partial_eval(std::vector<BFInstruction>& program, const std::vector<LinearL
     }
 }
 
-std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_pro_epillogue = false, bool no_output = false) {
+void batch_const_outputs(std::vector<BFInstruction>& program, std::vector<std::string>& const_strings, bool no_output) {
+    if (no_output) {
+        return;
+    }
+
+    std::vector<BFInstruction> out;
+    out.reserve(program.size());
+
+    std::size_t idx = 0;
+    while (idx < program.size()) {
+        std::string buf;
+        std::size_t run_end = idx;
+        std::uint8_t last_val = 0;
+
+        while (run_end + 1 < program.size()) {
+            const auto& set_inst = program[run_end];
+            const auto& dot_inst = program[run_end + 1];
+            if ((set_inst.opchar == 'r' || set_inst.opchar == 's') && dot_inst.opchar == '.') {
+                auto val = (set_inst.opchar == 'r') ? std::uint8_t{0} : static_cast<std::uint8_t>(set_inst.length_or_distance);
+                buf.push_back(static_cast<char>(val));
+                last_val = val;
+                run_end += 2;
+            } else {
+                break;
+            }
+        }
+
+        if (buf.size() >= 2) {
+            auto str_idx = static_cast<std::uint32_t>(const_strings.size());
+            const_strings.push_back(std::move(buf));
+            out.push_back({ .opchar = 'P', .length_or_distance = str_idx });
+            out.push_back({ .opchar = (last_val == 0) ? 'r' : 's', .length_or_distance = last_val });
+            idx = run_end;
+        } else {
+            out.push_back(program[idx]);
+            idx++;
+        }
+    }
+
+    program = std::move(out);
+}
+
+std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, const std::vector<std::string>& const_strings, bool is_aot = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
 
-    if (!no_pro_epillogue) {
+    if (!is_aot) {
         blob::add_prologue(content);
         blob::add_move_args(content);
     }
@@ -667,13 +714,34 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, co
                 break;
             }
 
+            case 'P': {
+                flush_pending();
+                if (!no_output) {
+                    const auto& str = const_strings[inst.length_or_distance];
+                    if (is_aot) {
+                        for (char ch : str) {
+                            blob::add_set_cell(content, static_cast<std::uint8_t>(ch));
+                            blob::add_print(content);
+                        }
+                    } else {
+                        blob::emit_print_string(
+                            content,
+                            reinterpret_cast<std::uint64_t>(&print_const_string),
+                            reinterpret_cast<std::uint64_t>(str.data()),
+                            static_cast<std::uint64_t>(str.size())
+                        );
+                    }
+                }
+                break;
+            }
+
             default: break;
         }
     }
 
     flush_pending();
 
-    if (!no_pro_epillogue) { blob::add_epilogue(content); }
+    if (!is_aot) { blob::add_epilogue(content); }
 
     return content - jfn.content;
 }
@@ -745,17 +813,18 @@ int main(int argc, char *argv[]) {
     {
         std::vector<BFInstruction> program{};
         std::vector<LinearLoop> linear_loops{};
+        std::vector<std::string> const_strings{};
         try {
             parse(file, program, linear_loops, trap_inf);
             optimize(program, linear_loops);
             partial_eval(program, linear_loops, parsed_args["no-output"].as<bool>());
-            len = write_bf(jfn, program, linear_loops, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
+            batch_const_outputs(program, const_strings, parsed_args["no-output"].as<bool>());
+            len = write_bf(jfn, program, linear_loops, const_strings, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
             std::cout << "파싱 에러: " << e.what() << '\n';
             return 1;
         }
-    }
-    jfn.end();
+        jfn.end();
 
     if (compile_output_name.has_value()) {
         std::ofstream out(".temp.s"); // TODO: thnms - do something when file exists
@@ -786,6 +855,7 @@ int main(int argc, char *argv[]) {
         std::int64_t putchar_addr;
         putchar_addr = reinterpret_cast<std::int64_t>(&putchar);
         jfn.call(&state, putchar_addr, reinterpret_cast<std::int64_t>(&getchar)); // NOLINT
+    }
     }
 
     return 0;

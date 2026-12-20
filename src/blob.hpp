@@ -8,6 +8,16 @@
 #include <vector>
 
 namespace blob {
+#if !defined(__x86_64__) && !defined(_M_X64)
+    static_assert(false, "fastbf JIT currently supports x86-64 architectures only.");
+#endif
+
+#if defined(_WIN32) || defined(_WIN64)
+    constexpr bool is_windows_abi = true;
+#else
+    constexpr bool is_windows_abi = false;
+#endif
+
     constexpr std::size_t tape_size = 65536;
     constexpr bool tape_is_u16 = (tape_size == 65536);
 
@@ -240,18 +250,23 @@ namespace blob {
         arr += tmp.size();
     }
 
-    inline void add_move_args(std::uint8_t *&arr) {
-        addBlobTemplate(arr, templates::move_args);
-    }
-
-    inline void add_add(std::uint8_t *&arr, int8_t val) {
-        addBlobTemplate(arr, templates::add, val);
-    }
-
     inline void emit_bytes(std::uint8_t *&arr, std::initializer_list<std::uint8_t> bytes) {
         for (std::uint8_t b : bytes) {
             *arr++ = b;
         }
+    }
+
+    inline void add_move_args(std::uint8_t *&arr) {
+        if constexpr (is_windows_abi) {
+            addBlobTemplate(arr, templates::move_args);
+        } else {
+            // System V AMD64: rdi -> rbx, rsi -> r12, rdx -> r13
+            emit_bytes(arr, { 0x48, 0x89, 0xFB, 0x49, 0x89, 0xF4, 0x49, 0x89, 0xD5 });
+        }
+    }
+
+    inline void add_add(std::uint8_t *&arr, int8_t val) {
+        addBlobTemplate(arr, templates::add, val);
     }
 
     inline std::uint32_t normalize_offset(std::int32_t rel_offset) {
@@ -309,11 +324,21 @@ namespace blob {
     }
 
     inline void add_print(std::uint8_t *&arr) {
-        addBlobTemplate(arr, templates::print);
+        if constexpr (is_windows_abi) {
+            addBlobTemplate(arr, templates::print);
+        } else {
+            // System V AMD64: movzx edi, byte [rbx+r14]; call r12
+            emit_bytes(arr, { 0x42, 0x0F, 0xB6, 0x3C, 0x33, 0x41, 0xFF, 0xD4 });
+        }
     }
 
     inline void add_input(std::uint8_t *&arr) {
-        addBlobTemplate(arr, templates::input);
+        if constexpr (is_windows_abi) {
+            addBlobTemplate(arr, templates::input);
+        } else {
+            // System V AMD64: call r13; mov byte [rbx+r14], al
+            emit_bytes(arr, { 0x41, 0xFF, 0xD5, 0x42, 0x88, 0x04, 0x33 });
+        }
     }
 
     inline void add_loop_start(std::uint8_t *&arr, int32_t distance) {
@@ -503,20 +528,66 @@ namespace blob {
     }
 
     inline void emit_infinite_loop_trap(std::uint8_t *&arr, std::uint64_t handler_addr) {
-        // cmp byte [rbx+r14], 0; je +23
-        // mov rcx, r14; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
-        emit_bytes(arr, {
-            0x42, 0x80, 0x3C, 0x33, 0x00,
-            0x74, 0x17,
-            0x4C, 0x89, 0xF1,
-            0x48, 0xB8,
-        });
-        std::memcpy(arr, &handler_addr, sizeof(handler_addr));
-        arr += sizeof(handler_addr);
-        emit_bytes(arr, {
-            0x48, 0x83, 0xEC, 0x20,
-            0xFF, 0xD0,
-            0x48, 0x83, 0xC4, 0x20,
-        });
+        if constexpr (is_windows_abi) {
+            // Win64: cmp byte [rbx+r14], 0; je +23
+            // mov rcx, r14; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x17,
+                0x4C, 0x89, 0xF1,
+                0x48, 0xB8,
+            });
+            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
+            arr += sizeof(handler_addr);
+            emit_bytes(arr, {
+                0x48, 0x83, 0xEC, 0x20,
+                0xFF, 0xD0,
+                0x48, 0x83, 0xC4, 0x20,
+            });
+        } else {
+            // System V AMD64: cmp byte [rbx+r14], 0; je +15
+            // mov rdi, r14; mov rax, handler_addr; call rax
+            emit_bytes(arr, {
+                0x42, 0x80, 0x3C, 0x33, 0x00,
+                0x74, 0x0F,
+                0x4C, 0x89, 0xF7,
+                0x48, 0xB8,
+            });
+            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
+            arr += sizeof(handler_addr);
+            emit_bytes(arr, { 0xFF, 0xD0 });
+        }
+    }
+
+    inline void emit_print_string(std::uint8_t *&arr, std::uint64_t handler_addr, std::uint64_t data_addr, std::uint64_t len) {
+        if constexpr (is_windows_abi) {
+            // Win64: mov rcx, data_addr; mov rdx, len; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
+            emit_bytes(arr, { 0x48, 0xB9 });
+            std::memcpy(arr, &data_addr, sizeof(data_addr));
+            arr += sizeof(data_addr);
+            emit_bytes(arr, { 0x48, 0xBA });
+            std::memcpy(arr, &len, sizeof(len));
+            arr += sizeof(len);
+            emit_bytes(arr, { 0x48, 0xB8 });
+            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
+            arr += sizeof(handler_addr);
+            emit_bytes(arr, {
+                0x48, 0x83, 0xEC, 0x20,
+                0xFF, 0xD0,
+                0x48, 0x83, 0xC4, 0x20,
+            });
+        } else {
+            // System V AMD64: mov rdi, data_addr; mov rsi, len; mov rax, handler_addr; call rax
+            emit_bytes(arr, { 0x48, 0xBF });
+            std::memcpy(arr, &data_addr, sizeof(data_addr));
+            arr += sizeof(data_addr);
+            emit_bytes(arr, { 0x48, 0xBE });
+            std::memcpy(arr, &len, sizeof(len));
+            arr += sizeof(len);
+            emit_bytes(arr, { 0x48, 0xB8 });
+            std::memcpy(arr, &handler_addr, sizeof(handler_addr));
+            arr += sizeof(handler_addr);
+            emit_bytes(arr, { 0xFF, 0xD0 });
+        }
     }
 }  // namespace blob

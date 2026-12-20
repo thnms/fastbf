@@ -8,7 +8,8 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
-#include <errno.h>
+#include <unistd.h>
+#include <cerrno>
 #endif
 
 class NotEnoughMemoryError : public std::runtime_error {
