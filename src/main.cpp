@@ -217,12 +217,20 @@ void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<
 }
 
 void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops) {
-    // Runs lightweight peephole passes directly on the instruction vector (no heavy IR).
+    // Runs lightweight peephole + block-level constant propagation passes directly on the instruction vector.
     bool changed = true;
     while (changed) {
         changed = false;
         std::vector<BFInstruction> out;
         out.reserve(program.size());
+
+        std::int32_t ptr = 0;
+        std::map<std::int32_t, std::uint8_t> known;
+
+        auto reset_known = [&] {
+            ptr = 0;
+            known.clear();
+        };
 
         for (std::size_t idx = 0; idx < program.size(); ++idx) {
             BFInstruction cur = program[idx];
@@ -232,6 +240,103 @@ void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>
                 cur.length_or_distance == 0) {
                 changed = true;
                 continue;
+            }
+
+            // Track block-level relative pointer and known cell values
+            if (cur.opchar == '>') {
+                std::int64_t next = static_cast<std::int64_t>(ptr) + static_cast<std::int64_t>(cur.length_or_distance);
+                ptr = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
+            } else if (cur.opchar == '<') {
+                std::int64_t next = static_cast<std::int64_t>(ptr) - static_cast<std::int64_t>(cur.length_or_distance);
+                std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
+                if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+                ptr = static_cast<std::int32_t>(mod);
+            } else if (cur.opchar == 'r') {
+                if (auto it = known.find(ptr); it != known.end() && it->second == 0) {
+                    changed = true;
+                    continue;
+                }
+                known[ptr] = 0;
+            } else if (cur.opchar == 's') {
+                auto val = static_cast<std::uint8_t>(cur.length_or_distance);
+                if (auto it = known.find(ptr); it != known.end() && it->second == val) {
+                    changed = true;
+                    continue;
+                }
+                known[ptr] = val;
+            } else if (cur.opchar == '+' || cur.opchar == '-') {
+                if (auto it = known.find(ptr); it != known.end()) {
+                    std::uint8_t delta = (cur.opchar == '+')
+                        ? static_cast<std::uint8_t>(cur.length_or_distance)
+                        : static_cast<std::uint8_t>(-cur.length_or_distance);
+                    it->second = static_cast<std::uint8_t>(it->second + delta);
+                }
+            } else if (cur.opchar == 'L') {
+                const auto& ops = linear_loops[cur.length_or_distance];
+                if (auto it = known.find(ptr); it != known.end()) {
+                    std::uint8_t src = it->second;
+                    if (src == 0) {
+                        changed = true;
+                        continue;
+                    }
+                    // Expand linear loop with known source constant into reset + constant adds
+                    out.push_back({ .opchar = 'r', .length_or_distance = 0 });
+                    known[ptr] = 0;
+                    std::int64_t rel_pos = 0;
+                    for (const auto& [offset, factor] : ops) {
+                        std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
+                        if (move_delta > 0) {
+                            out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(move_delta) });
+                        } else if (move_delta < 0) {
+                            out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(-move_delta) });
+                        }
+                        rel_pos = offset;
+
+                        auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
+                        auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
+                        if (add_val != 0) {
+                            out.push_back({ .opchar = '+', .length_or_distance = add_val });
+                            if (auto tit = known.find(target_off); tit != known.end()) {
+                                tit->second = static_cast<std::uint8_t>(tit->second + add_val);
+                            }
+                        }
+                    }
+                    if (rel_pos > 0) {
+                        out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(rel_pos) });
+                    } else if (rel_pos < 0) {
+                        out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(-rel_pos) });
+                    }
+                    changed = true;
+                    continue;
+                }
+                // Unknown source: src becomes 0, all targets become unknown
+                known[ptr] = 0;
+                for (const auto& [offset, factor] : ops) {
+                    (void)factor;
+                    auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
+                    known.erase(target_off);
+                }
+            } else if ((cur.opchar == 'F' || cur.opchar == 'B') &&
+                       known.contains(ptr) && known[ptr] == 0) {
+                changed = true;
+                continue;
+            } else if (cur.opchar == '[' && known.contains(ptr) && known[ptr] == 0) {
+                std::size_t depth = 1;
+                std::size_t j = idx + 1;
+                while (j < program.size() && depth > 0) {
+                    if (program[j].opchar == '[') depth++;
+                    else if (program[j].opchar == ']') depth--;
+                    j++;
+                }
+                if (depth == 0) {
+                    idx = j - 1;
+                    changed = true;
+                    continue;
+                }
+                reset_known();
+            } else if (cur.opchar == ',' || cur.opchar == '[' || cur.opchar == ']' ||
+                       cur.opchar == 'F' || cur.opchar == 'B' || cur.opchar == 'I' || cur.opchar == 'm') {
+                reset_known();
             }
 
             if (!out.empty()) {
@@ -253,54 +358,6 @@ void optimize(std::vector<BFInstruction>& program, const std::vector<LinearLoop>
                         auto next_val = static_cast<std::uint8_t>(prev_val + delta);
                         prev.opchar = (next_val == 0) ? 'r' : 's';
                         prev.length_or_distance = next_val;
-                        changed = true;
-                        continue;
-                    }
-                    // Known zero cell skips scan loops, linear loops, and entire [ ... ] blocks
-                    if (prev_val == 0 && (cur.opchar == 'F' || cur.opchar == 'B' || cur.opchar == 'L')) {
-                        changed = true;
-                        continue;
-                    }
-                    if (prev_val == 0 && cur.opchar == '[') {
-                        std::size_t depth = 1;
-                        std::size_t j = idx + 1;
-                        while (j < program.size() && depth > 0) {
-                            if (program[j].opchar == '[') depth++;
-                            else if (program[j].opchar == ']') depth--;
-                            j++;
-                        }
-                        if (depth == 0) {
-                            idx = j - 1;
-                            changed = true;
-                            continue;
-                        }
-                    }
-                    // Known non-zero constant before linear loop L: fold to constant adds + reset
-                    if (prev_val != 0 && cur.opchar == 'L') {
-                        const auto& ops = linear_loops[cur.length_or_distance];
-                        prev.opchar = 'r';
-                        prev.length_or_distance = 0;
-
-                        std::int64_t rel_pos = 0;
-                        for (const auto& [offset, factor] : ops) {
-                            std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
-                            if (move_delta > 0) {
-                                out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(move_delta) });
-                            } else if (move_delta < 0) {
-                                out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(-move_delta) });
-                            }
-                            rel_pos = offset;
-
-                            auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(prev_val) * static_cast<std::int32_t>(factor));
-                            if (add_val != 0) {
-                                out.push_back({ .opchar = '+', .length_or_distance = add_val });
-                            }
-                        }
-                        if (rel_pos > 0) {
-                            out.push_back({ .opchar = '<', .length_or_distance = static_cast<std::uint32_t>(rel_pos) });
-                        } else if (rel_pos < 0) {
-                            out.push_back({ .opchar = '>', .length_or_distance = static_cast<std::uint32_t>(-rel_pos) });
-                        }
                         changed = true;
                         continue;
                     }
