@@ -59,16 +59,20 @@ inline void parse(std::istream& file, std::vector<Instruction>& program, std::ve
                             program.push_back({ .op = OpCode::TrapInfLoop, .arg = 0 });
                             break;
                         }
-                        if (self_delta == -1 || self_delta == 1) {
+                        if ((static_cast<std::uint8_t>(self_delta) & 1U) == 1U) {
+                            // Any odd self_delta has a multiplicative inverse mod 256:
+                            // neg_self * inv === 1 (mod 256), so loop runs n = (src * inv) mod 256 times.
+                            auto neg_self = static_cast<std::uint8_t>(-self_delta);
+                            auto inv = neg_self;
+                            inv = static_cast<std::uint8_t>(inv * (2U - neg_self * inv));
+                            inv = static_cast<std::uint8_t>(inv * (2U - neg_self * inv));
+
                             LinearLoop loop_ops;
                             for (const auto& [offset, raw_delta] : deltas) {
                                 if (offset == 0) continue;
-                                auto delta = static_cast<std::int8_t>(raw_delta);
-                                if (self_delta == 1) {
-                                    delta = static_cast<std::int8_t>(-delta);
-                                }
-                                if (delta != 0) {
-                                    loop_ops.emplace_back(offset, delta);
+                                auto scaled = static_cast<std::int8_t>(static_cast<std::uint8_t>(raw_delta) * inv);
+                                if (scaled != 0) {
+                                    loop_ops.emplace_back(offset, scaled);
                                 }
                             }
 
