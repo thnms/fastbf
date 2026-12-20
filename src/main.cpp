@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <map>
 #include <vector>
 #include <fstream>
 #include <filesystem>
@@ -32,9 +33,15 @@ struct BFInstruction {
     r: reset (현재 cell을 0으로 만듦)
     s: set (현재 cell을 length_or_distance로 설정함)
     m: move (현재 cell을 length_or_distance만큼 오른쪽으로 옮김, 현재 cell은 0이 됨)
+    L: linear loop (현재 cell을 0으로 만들며 여러 오프셋에 factor * src를 더함)
+    F: scan right ([>>>...], step in 1..127)
+    B: scan left ([<<<...], step in 1..127)
+    I: guaranteed infinite loop when entered (detected by --trap-inf)
     */
     std::uint32_t length_or_distance = 0;
 };
+
+using LinearLoop = std::vector<std::pair<std::int32_t, std::int8_t>>;
 
 bool isBFChar(char chr) {
     return (chr == '>' || chr == '<' || chr == '+' || chr == '-' ||
@@ -42,10 +49,14 @@ bool isBFChar(char chr) {
         chr == '?');
 }
 
-void parse(std::istream& file, std::vector<BFInstruction> &program) {
-    // TODO: thnms - Remove patterns like >< and -+
-    // TODO: thnms - 더 많은 패턴 최적화([->+<](이동), [->+>+<<](오른쪽 2칸 모두로 이동) 등...)
+void on_infinite_loop(std::uint64_t cell_index) {
+    std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m "
+              << "\x1b[33m무한 루프가 감지되어 실행을 중단했습니다.\x1b[0m "
+              << "(\x1b[36m셀 위치: " << cell_index << "\x1b[0m)\n";
+    std::exit(1);
+}
 
+void parse(std::istream& file, std::vector<BFInstruction> &program, std::vector<LinearLoop> &linear_loops, bool trap_inf) {
     std::vector<std::size_t> loop_stack;
     char chr;
     while (file.get(chr)) {
@@ -75,29 +86,67 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
                     loop_stack.pop_back();
                     auto instructions = std::span(program).subspan(open_idx + 1);
 
-                    if (instructions.size() == 1) {
-                        auto &i = instructions[0];
-                        if ((i.opchar == '+' || i.opchar == '-') && i.length_or_distance % 2 == 1) {
-                            program.resize(program.size() - 2);
-                            program.push_back({ .opchar = 'r', .length_or_distance = 1 });
+                    // Try generalized linear loop optimization (covers [-], [+], [->+<], [-<+>], [->+>+<<], [->++>+++<<], etc.)
+                    bool is_linear = true;
+                    std::int64_t pos = 0;
+                    std::map<std::int32_t, std::int32_t> deltas;
+                    for (const auto& body_inst : instructions) {
+                        switch (body_inst.opchar) {
+                            case '>': pos += body_inst.length_or_distance; break;
+                            case '<': pos -= body_inst.length_or_distance; break;
+                            case '+': deltas[static_cast<std::int32_t>(pos)] += static_cast<std::int32_t>(body_inst.length_or_distance); break;
+                            case '-': deltas[static_cast<std::int32_t>(pos)] -= static_cast<std::int32_t>(body_inst.length_or_distance); break;
+                            default: is_linear = false; break;
+                        }
+                        if (!is_linear) break;
+                    }
+
+                    if (is_linear && pos == 0) {
+                        std::int8_t self_delta = static_cast<std::int8_t>(deltas[0]);
+                        if (self_delta == 0 && trap_inf) {
+                            program.resize(open_idx);
+                            program.push_back({ .opchar = 'I', .length_or_distance = 0 });
+                            break;
+                        }
+                        if (self_delta == -1 || self_delta == 1) {
+                            LinearLoop loop_ops;
+                            for (const auto& [offset, raw_delta] : deltas) {
+                                if (offset == 0) continue;
+                                auto delta = static_cast<std::int8_t>(raw_delta);
+                                if (self_delta == 1) {
+                                    delta = static_cast<std::int8_t>(-delta);
+                                }
+                                if (delta != 0) {
+                                    loop_ops.emplace_back(offset, delta);
+                                }
+                            }
+
+                            program.resize(open_idx);
+                            if (loop_ops.empty()) {
+                                program.push_back({ .opchar = 'r', .length_or_distance = 0 });
+                            } else {
+                                auto loop_idx = static_cast<std::uint32_t>(linear_loops.size());
+                                linear_loops.push_back(std::move(loop_ops));
+                                program.push_back({ .opchar = 'L', .length_or_distance = loop_idx });
+                            }
                             break;
                         }
                     }
 
-                    if (instructions.size() == 4) {
-                        if (instructions[0].opchar == '-' && instructions[2].opchar == '+' &&
-                            instructions[0].length_or_distance == 1 && instructions[2].length_or_distance == 1 &&
-                            instructions[1].length_or_distance == instructions[3].length_or_distance) {
-                            if (instructions[1].opchar == '>' && instructions[3].opchar == '<') {
-                                program.resize(open_idx);
-                                program.push_back({ .opchar = 'm', .length_or_distance = instructions[1].length_or_distance });
-                                break;
-                            } if (instructions[1].opchar == '<' && instructions[3].opchar == '>') {
-                                program.resize(open_idx);
-                                std::uint32_t d = instructions[1].length_or_distance % memory_size;
-                                program.push_back({ .opchar = 'm', .length_or_distance = static_cast<std::uint32_t>((memory_size - d) % memory_size) });
-                                break;
-                            }
+                    if (instructions.size() == 1) {
+                        auto &i = instructions[0];
+                        if ((i.opchar == '+' || i.opchar == '-') && i.length_or_distance % 2 == 1) {
+                            program.resize(program.size() - 2);
+                            program.push_back({ .opchar = 'r', .length_or_distance = 0 });
+                            break;
+                        }
+                        if ((i.opchar == '>' || i.opchar == '<') &&
+                            i.length_or_distance >= 1 && i.length_or_distance <= 127) {
+                            char scan_op = (i.opchar == '>') ? 'F' : 'B';
+                            std::uint32_t step = i.length_or_distance;
+                            program.resize(open_idx);
+                            program.push_back({ .opchar = scan_op, .length_or_distance = step });
+                            break;
                         }
                     }
                 }
@@ -114,7 +163,16 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
 
                 BFInstruction &last_inst = program.back();
                 if (last_inst.opchar == inst.opchar) {
-                    last_inst.length_or_distance += inst.length_or_distance; // last_inst.length_or_distance++;
+                    last_inst.length_or_distance += inst.length_or_distance;
+                } else if (last_inst.opchar == '>' || last_inst.opchar == '<') {
+                    if (last_inst.length_or_distance == inst.length_or_distance) {
+                        program.pop_back();
+                    } else if (last_inst.length_or_distance > inst.length_or_distance) {
+                        last_inst.length_or_distance -= inst.length_or_distance;
+                    } else {
+                        last_inst.opchar = inst.opchar;
+                        last_inst.length_or_distance = inst.length_or_distance - last_inst.length_or_distance;
+                    }
                 } else {
                     program.push_back(inst);
                 }
@@ -130,25 +188,24 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
 
                 BFInstruction &last_inst = program.back();
                 if (last_inst.opchar == inst.opchar) {
-                    last_inst.length_or_distance += inst.length_or_distance; // last_inst.length_or_distance++;
-                    inst = last_inst;
-                } else if (last_inst.opchar == '-' || last_inst.opchar == '+') {
-                    last_inst.length_or_distance -= inst.length_or_distance;
-                    inst = last_inst;
+                    last_inst.length_or_distance += inst.length_or_distance;
+                } else if (last_inst.opchar == '+' || last_inst.opchar == '-') {
+                    if (last_inst.length_or_distance == inst.length_or_distance) {
+                        program.pop_back();
+                    } else if (last_inst.length_or_distance > inst.length_or_distance) {
+                        last_inst.length_or_distance -= inst.length_or_distance;
+                    } else {
+                        last_inst.opchar = inst.opchar;
+                        last_inst.length_or_distance = inst.length_or_distance - last_inst.length_or_distance;
+                    }
+                } else if (last_inst.opchar == 'r' || last_inst.opchar == 's') {
+                    std::uint32_t base = (last_inst.opchar == 'r') ? 0 : last_inst.length_or_distance;
+                    last_inst.opchar = 's';
+                    last_inst.length_or_distance = static_cast<std::uint8_t>(
+                        inst.opchar == '+' ? base + inst.length_or_distance : base - inst.length_or_distance
+                    );
                 } else {
                     program.push_back(inst);
-                }
-
-                if (program.size() >= 2) {
-                    auto &i = program[program.size()-2]; // program[-2]
-                    if (i.opchar == 'r' || i.opchar == 's') {
-                        std::uint32_t base = (i.opchar == 'r') ? 0 : i.length_or_distance;
-                        i.opchar = 's';
-                        i.length_or_distance = static_cast<std::uint8_t>(
-                            inst.opchar == '+' ? base + inst.length_or_distance : base - inst.length_or_distance
-                        );
-                        program.resize(program.size() - 1);
-                    }
                 }
                 break;
             }
@@ -159,7 +216,7 @@ void parse(std::istream& file, std::vector<BFInstruction> &program) {
     }
 }
 
-std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bool no_pro_epillogue = false, bool no_output = false) {
+std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_pro_epillogue = false, bool no_output = false) {
     uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
 
@@ -250,6 +307,26 @@ std::uint64_t write_bf(JitFunction& jfn, std::vector<BFInstruction>& program, bo
                 break;
             }
 
+            case 'L': {
+                blob::emit_linear_loop(content, linear_loops[inst.length_or_distance]);
+                break;
+            }
+
+            case 'F': {
+                blob::emit_scan_right_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
+                break;
+            }
+
+            case 'B': {
+                blob::emit_scan_left_imm8(content, static_cast<std::uint8_t>(inst.length_or_distance));
+                break;
+            }
+
+            case 'I': {
+                blob::emit_infinite_loop_trap(content, reinterpret_cast<std::uint64_t>(&on_infinite_loop));
+                break;
+            }
+
             default: break;
         }
     }
@@ -294,12 +371,18 @@ int main(int argc, char *argv[]) {
             cxxopts::value<std::string>()
                 ->implicit_value(current_os == OSType::Unix ? "a" : "a.exe")
         )
-        ("k,keep-tmp", "Keep temporary files");
+        ("k,keep-tmp", "Keep temporary files")
+        ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime (JIT mode)");
     options.parse_positional({ "file" });
 
     auto parsed_args = options.parse(argc, argv);
 
     std::optional<std::string> compile_output_name = parsed_args["compile"].as_optional<std::string>();
+    bool trap_inf = parsed_args["trap-inf"].as<bool>();
+    if (trap_inf && compile_output_name.has_value()) {
+        std::cerr << "\x1b[1;33m[fastbf] 경고:\x1b[0m --trap-inf는 현재 JIT 모드에서만 지원됩니다. (-c에서는 비활성화)\n";
+        trap_inf = false;
+    }
 
     std::filesystem::path src_path(parsed_args["file"].as<std::string>());
     std::ifstream file(src_path, std::ios::binary);
@@ -312,9 +395,10 @@ int main(int argc, char *argv[]) {
     std::size_t len;
     {
         std::vector<BFInstruction> program{};
+        std::vector<LinearLoop> linear_loops{};
         try {
-            parse(file, program);
-            len = write_bf(jfn, program, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
+            parse(file, program, linear_loops, trap_inf);
+            len = write_bf(jfn, program, linear_loops, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
             std::cout << "파싱 에러: " << e.what() << std::endl;
             return 1;

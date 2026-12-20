@@ -1,8 +1,10 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace blob {
@@ -84,6 +86,14 @@ namespace blob {
         constexpr std::uint8_t move_cell[] = { // NOLINT(modernize-avoid-c-arrays)
             #embed "../blobs/move_cell.bin"
         };
+
+        constexpr std::uint8_t move_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            #embed "../blobs/move_imm8.bin"
+        };
+
+        constexpr std::uint8_t move_back_imm8[] = { // NOLINT(modernize-avoid-c-arrays)
+            #embed "../blobs/move_back_imm8.bin"
+        };
     }; // namespace blobs
 
     namespace templates {
@@ -160,6 +170,18 @@ namespace blob {
             .code = blobs::move_cell,
             .patches  = { move_cell_patch }
         };
+
+        constexpr Patch<std::uint8_t> move_imm8_patch = { .offset = 0x03 };
+        constexpr PatchableCode<sizeof(blobs::move_imm8), std::uint8_t> move_imm8 = {
+            .code = blobs::move_imm8,
+            .patches = { move_imm8_patch },
+        };
+
+        constexpr Patch<std::uint8_t> move_back_imm8_patch = { .offset = 0x03 };
+        constexpr PatchableCode<sizeof(blobs::move_back_imm8), std::uint8_t> move_back_imm8 = {
+            .code = blobs::move_back_imm8,
+            .patches = { move_back_imm8_patch },
+        };
     }; // namespace templates
 
     template<std::size_t N, typename... Ps>
@@ -217,11 +239,23 @@ namespace blob {
     }
 
     inline void add_move(std::uint8_t *&arr, uint32_t val) {
-        addBlobTemplate(arr, templates::move, val);
+        val %= 30000;
+        if (val == 0) return;
+        if (val <= 127) {
+            addBlobTemplate(arr, templates::move_imm8, static_cast<std::uint8_t>(val));
+        } else {
+            addBlobTemplate(arr, templates::move, val);
+        }
     }
 
     inline void add_move_back(std::uint8_t *&arr, uint32_t val) {
-        addBlobTemplate(arr, templates::move_back, val);
+        val %= 30000;
+        if (val == 0) return;
+        if (val <= 127) {
+            addBlobTemplate(arr, templates::move_back_imm8, static_cast<std::uint8_t>(val));
+        } else {
+            addBlobTemplate(arr, templates::move_back, val);
+        }
     }
 
     inline void add_print(std::uint8_t *&arr) {
@@ -254,5 +288,114 @@ namespace blob {
 
     inline void add_move_cell(std::uint8_t *&arr, std::uint32_t offset) {
         addBlobTemplate(arr, templates::move_cell, offset);
+    }
+
+    inline void emit_bytes(std::uint8_t *&arr, std::initializer_list<std::uint8_t> bytes) {
+        for (std::uint8_t b : bytes) {
+            *arr++ = b;
+        }
+    }
+
+    inline void emit_scan_right_imm8(std::uint8_t *&arr, std::uint8_t step) {
+        // cmp byte [rbx+r14], 0; je +29
+        // .loop: add r14d, step; lea edx, [r14-30000]; cmp r14d, 30000; cmovae r14d, edx
+        // cmp byte [rbx+r14], 0; jne -29
+        emit_bytes(arr, {
+            0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x74, 0x1D,
+            0x41, 0x83, 0xC6, step,
+            0x41, 0x8D, 0x96, 0xD0, 0x8A, 0xFF, 0xFF,
+            0x41, 0x81, 0xFE, 0x30, 0x75, 0x00, 0x00,
+            0x44, 0x0F, 0x43, 0xF2,
+            0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x75, 0xE3,
+        });
+    }
+
+    inline void emit_scan_left_imm8(std::uint8_t *&arr, std::uint8_t step) {
+        // cmp byte [rbx+r14], 0; je +22
+        // .loop: sub r14d, step; lea edx, [r14+30000]; cmovc r14d, edx
+        // cmp byte [rbx+r14], 0; jne -22
+        emit_bytes(arr, {
+            0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x74, 0x16,
+            0x41, 0x83, 0xEE, step,
+            0x41, 0x8D, 0x96, 0x30, 0x75, 0x00, 0x00,
+            0x44, 0x0F, 0x42, 0xF2,
+            0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x75, 0xEA,
+        });
+    }
+
+    inline void emit_linear_loop(std::uint8_t *&arr, const std::vector<std::pair<std::int32_t, std::int8_t>>& deltas) {
+        // mov cl, byte [rbx+r14]
+        emit_bytes(arr, { 0x42, 0x8A, 0x0C, 0x33 });
+        // test cl, cl; jz rel32 (skip zero writes when src == 0)
+        emit_bytes(arr, { 0x84, 0xC9, 0x0F, 0x84 });
+        std::uint8_t* skip_patch = arr;
+        arr += 4;
+        std::uint8_t* body_start = arr;
+        // mov byte [rbx+r14], 0
+        emit_bytes(arr, { 0x42, 0xC6, 0x04, 0x33, 0x00 });
+
+        for (const auto& [rel_offset, factor] : deltas) {
+            if (rel_offset == 0 || factor == 0) continue;
+
+            std::int32_t mod = rel_offset % 30000;
+            if (mod < 0) mod += 30000;
+            auto pos_offset = static_cast<std::uint32_t>(mod);
+            if (pos_offset == 0) continue;
+
+            // lea edx, [r14 + pos_offset]
+            if (pos_offset <= 127) {
+                emit_bytes(arr, { 0x41, 0x8D, 0x56, static_cast<std::uint8_t>(pos_offset) });
+            } else {
+                emit_bytes(arr, { 0x41, 0x8D, 0x96 });
+                std::memcpy(arr, &pos_offset, sizeof(pos_offset));
+                arr += sizeof(pos_offset);
+            }
+            // lea eax, [rdx - 30000]
+            emit_bytes(arr, { 0x8D, 0x82, 0xD0, 0x8A, 0xFF, 0xFF });
+            // cmp edx, 30000
+            emit_bytes(arr, { 0x81, 0xFA, 0x30, 0x75, 0x00, 0x00 });
+            // cmovae edx, eax
+            emit_bytes(arr, { 0x0F, 0x43, 0xD0 });
+
+            if (factor == 1) {
+                // add byte [rbx+rdx], cl
+                emit_bytes(arr, { 0x00, 0x0C, 0x13 });
+            } else if (factor == -1) {
+                // sub byte [rbx+rdx], cl
+                emit_bytes(arr, { 0x28, 0x0C, 0x13 });
+            } else {
+                // movzx eax, cl
+                emit_bytes(arr, { 0x0F, 0xB6, 0xC1 });
+                // imul eax, eax, imm8
+                emit_bytes(arr, { 0x6B, 0xC0, static_cast<std::uint8_t>(factor) });
+                // add byte [rbx+rdx], al
+                emit_bytes(arr, { 0x00, 0x04, 0x13 });
+            }
+        }
+
+        auto skip_rel = static_cast<std::int32_t>(arr - body_start);
+        std::memcpy(skip_patch, &skip_rel, sizeof(skip_rel));
+    }
+
+    inline void emit_infinite_loop_trap(std::uint8_t *&arr, std::uint64_t handler_addr) {
+        // cmp byte [rbx+r14], 0; je +23
+        // mov rcx, r14; mov rax, handler_addr; sub rsp, 32; call rax; add rsp, 32
+        emit_bytes(arr, {
+            0x42, 0x80, 0x3C, 0x33, 0x00,
+            0x74, 0x17,
+            0x4C, 0x89, 0xF1,
+            0x48, 0xB8,
+        });
+        std::memcpy(arr, &handler_addr, sizeof(handler_addr));
+        arr += sizeof(handler_addr);
+        emit_bytes(arr, {
+            0x48, 0x83, 0xEC, 0x20,
+            0xFF, 0xD0,
+            0x48, 0x83, 0xC4, 0x20,
+        });
     }
 }  // namespace blob
