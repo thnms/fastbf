@@ -740,4 +740,101 @@ namespace blob {
             addBlobTemplate(arr, templates::print_str_sysv, data_addr, len, handler_addr);
         }
     }
+
+    // Register-caching helpers for caller-saved r8b..r11b (r = 0..3)
+    inline void emit_load_reg(std::uint8_t*& arr, std::uint8_t reg, std::uint32_t pos_offset) {
+        if (pos_offset == 0) {
+            emit_bytes(arr, { 0x46, 0x8A, static_cast<std::uint8_t>(0x04 + (8U * reg)), 0x33 });
+        } else {
+            emit_wrap_offset(arr, pos_offset);
+            emit_bytes(arr, { 0x44, 0x8A, static_cast<std::uint8_t>(0x04 + (8U * reg)), 0x13 });
+        }
+    }
+
+    inline void emit_store_reg(std::uint8_t*& arr, std::uint8_t reg, std::uint32_t pos_offset) {
+        if (pos_offset == 0) {
+            emit_bytes(arr, { 0x46, 0x88, static_cast<std::uint8_t>(0x04 + (8U * reg)), 0x33 });
+        } else {
+            emit_wrap_offset(arr, pos_offset);
+            emit_bytes(arr, { 0x44, 0x88, static_cast<std::uint8_t>(0x04 + (8U * reg)), 0x13 });
+        }
+    }
+
+    inline void emit_test_reg(std::uint8_t*& arr, std::uint8_t reg) {
+        emit_bytes(arr, { 0x45, 0x84, static_cast<std::uint8_t>(0xC0 + (9U * reg)) });
+    }
+
+    inline void emit_add_reg(std::uint8_t*& arr, std::uint8_t reg, std::int8_t val) {
+        if (val == 0) return;
+        if (val == 1) {
+            emit_bytes(arr, { 0x41, 0xFE, static_cast<std::uint8_t>(0xC0 + reg) });
+        } else if (val == -1) {
+            emit_bytes(arr, { 0x41, 0xFE, static_cast<std::uint8_t>(0xC8 + reg) });
+        } else {
+            emit_bytes(arr, { 0x41, 0x80, static_cast<std::uint8_t>(0xC0 + reg), static_cast<std::uint8_t>(val) });
+        }
+    }
+
+    inline void emit_set_reg(std::uint8_t*& arr, std::uint8_t reg, std::uint8_t val) {
+        if (val == 0) {
+            // xor r(8+reg)d, r(8+reg)d
+            emit_bytes(arr, { 0x45, 0x31, static_cast<std::uint8_t>(0xC0 + (9U * reg)) });
+        } else {
+            emit_bytes(arr, { static_cast<std::uint8_t>(0x41), static_cast<std::uint8_t>(0xB0 + reg), val });
+        }
+    }
+
+    inline void emit_mov_cl_from_reg(std::uint8_t*& arr, std::uint8_t reg) {
+        // mov cl, r(8+reg)b
+        emit_bytes(arr, { 0x44, 0x88, static_cast<std::uint8_t>(0xC1 + (8U * reg)) });
+    }
+
+    inline void emit_add_reg_scaled_cl(std::uint8_t*& arr, std::uint8_t reg, std::int8_t factor) {
+        if (factor == 0) return;
+        if (factor == 1) {
+            emit_bytes(arr, { 0x41, 0x00, static_cast<std::uint8_t>(0xC8 + reg) });
+        } else if (factor == -1) {
+            emit_bytes(arr, { 0x41, 0x28, static_cast<std::uint8_t>(0xC8 + reg) });
+        } else {
+            emit_bytes(arr, { 0x0F, 0xB6, 0xC1, 0x6B, 0xC0, static_cast<std::uint8_t>(factor) });
+            emit_bytes(arr, { 0x41, 0x00, static_cast<std::uint8_t>(0xC0 + reg) });
+        }
+    }
+
+    inline void emit_add_mem_scaled_cl(std::uint8_t*& arr, std::uint32_t pos_offset, std::int8_t factor) {
+        if (factor == 0) return;
+        if (pos_offset == 0) {
+            if (factor == 1) {
+                emit_bytes(arr, { 0x42, 0x00, 0x0C, 0x33 });
+            } else if (factor == -1) {
+                emit_bytes(arr, { 0x42, 0x28, 0x0C, 0x33 });
+            } else {
+                emit_bytes(arr, { 0x0F, 0xB6, 0xC1, 0x6B, 0xC0, static_cast<std::uint8_t>(factor), 0x42, 0x00, 0x04, 0x33 });
+            }
+        } else {
+            emit_wrap_offset(arr, pos_offset);
+            if (factor == 1) {
+                emit_bytes(arr, { 0x00, 0x0C, 0x13 });
+            } else if (factor == -1) {
+                emit_bytes(arr, { 0x28, 0x0C, 0x13 });
+            } else {
+                emit_bytes(arr, { 0x0F, 0xB6, 0xC1, 0x6B, 0xC0, static_cast<std::uint8_t>(factor), 0x00, 0x04, 0x13 });
+            }
+        }
+    }
+
+    inline void emit_test_mem_at_offset(std::uint8_t*& arr, std::uint32_t pos_offset) {
+        if (pos_offset == 0) {
+            emit_bytes(arr, { 0x42, 0x80, 0x3C, 0x33, 0x00 });
+        } else {
+            emit_wrap_offset(arr, pos_offset);
+            emit_bytes(arr, { 0x80, 0x3C, 0x13, 0x00 });
+        }
+    }
+
+    inline void emit_jcc_rel32_placeholder(std::uint8_t*& arr, bool jump_if_zero, std::uint8_t*& patch_out) {
+        emit_bytes(arr, { 0x0F, static_cast<std::uint8_t>(jump_if_zero ? 0x84 : 0x85) });
+        patch_out = arr;
+        emit_bytes(arr, { 0, 0, 0, 0 });
+    }
 }  // namespace blob

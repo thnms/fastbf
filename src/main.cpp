@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +38,268 @@ void print_const_string(const char* data, std::uint64_t len) {
     (void)std::fwrite(data, 1, len, stdout);
 }
 
+struct LoopSpan {
+    std::size_t open_idx;
+    std::size_t close_idx;
+};
+
+bool try_emit_cached_loop(
+    std::uint8_t*& content,
+    const std::vector<Instruction>& program,
+    LoopSpan span,
+    const std::vector<LinearLoop>& linear_loops
+) {
+    std::size_t open_idx = span.open_idx;
+    std::size_t close_idx = span.close_idx;
+    // Verify loop is pure-compute and every nested loop has net pointer delta 0.
+    std::int32_t ptr = 0;
+    std::vector<std::int32_t> loop_entry_ptr;
+    std::map<std::int32_t, std::size_t> freq;
+    std::map<std::int32_t, bool> dirty;
+
+    auto bump_ptr = [&](std::int64_t delta) {
+        std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(memory_size);
+        if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+        ptr = static_cast<std::int32_t>(mod);
+    };
+
+    auto touch = [&](std::int32_t off, bool is_write, std::size_t weight) {
+        auto norm = static_cast<std::int32_t>(blob::normalize_offset(off));
+        freq[norm] += weight;
+        if (is_write) {
+            dirty[norm] = true;
+        }
+    };
+
+    loop_entry_ptr.push_back(0);
+    touch(0, false, 1);
+
+    for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
+        const auto& inst = program[i];
+        std::size_t weight = 1U + (loop_entry_ptr.size() * 4U);
+        switch (inst.op) {
+            case OpCode::Move: {
+                bump_ptr(inst.arg);
+                break;
+            }
+            case OpCode::MoveBack: {
+                bump_ptr(-static_cast<std::int64_t>(inst.arg));
+                break;
+            }
+            case OpCode::Add:
+            case OpCode::Set: {
+                touch(ptr, true, weight);
+                break;
+            }
+            case OpCode::LoopStart: {
+                loop_entry_ptr.push_back(ptr);
+                touch(ptr, false, weight);
+                break;
+            }
+            case OpCode::LoopEnd: {
+                if (loop_entry_ptr.empty() || ptr != loop_entry_ptr.back()) {
+                    return false;
+                }
+                touch(ptr, false, weight);
+                loop_entry_ptr.pop_back();
+                break;
+            }
+            case OpCode::MoveCell: {
+                touch(ptr, true, weight);
+                touch(ptr + static_cast<std::int32_t>(inst.arg), true, weight);
+                break;
+            }
+            case OpCode::LinearLoop: {
+                touch(ptr, true, weight);
+                for (const auto& [rel_off, factor] : linear_loops[inst.arg]) {
+                    if (factor != 0) {
+                        touch(ptr + rel_off, true, weight);
+                    }
+                }
+                break;
+            }
+            case OpCode::Print:
+            case OpCode::Input:
+            case OpCode::ScanRight:
+            case OpCode::ScanLeft:
+            case OpCode::TrapInfLoop:
+            case OpCode::PrintString: {
+                return false;
+            }
+        }
+    }
+
+    if (loop_entry_ptr.size() != 1 || ptr != loop_entry_ptr.back() || freq.empty()) {
+        return false;
+    }
+
+    // Select top up to 4 hottest offsets for r8b..r11b
+    std::vector<std::pair<std::int32_t, std::size_t>> ranked(freq.begin(), freq.end());
+    std::ranges::sort(ranked, [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+
+    std::map<std::int32_t, std::uint8_t> reg_map;
+    std::vector<std::pair<std::int32_t, std::uint8_t>> cached_list;
+    std::size_t num_regs = std::min<std::size_t>(4, ranked.size());
+    for (std::size_t r = 0; r < num_regs; ++r) {
+        auto reg_id = static_cast<std::uint8_t>(r);
+        reg_map[ranked[r].first] = reg_id;
+        cached_list.emplace_back(ranked[r].first, reg_id);
+    }
+
+    // Outer loop entry check (skip loading/storing if loop doesn't execute)
+    blob::emit_test_mem_at_offset(content, 0);
+    std::uint8_t* outer_exit_patch = nullptr;
+    blob::emit_jcc_rel32_placeholder(content, true, outer_exit_patch);
+
+    // Load cached cells into r8b..r11b
+    for (const auto& [off, reg_id] : cached_list) {
+        blob::emit_load_reg(content, reg_id, static_cast<std::uint32_t>(off));
+    }
+
+    std::uint8_t* outer_body_start = content;
+    ptr = 0;
+    std::vector<std::pair<std::uint8_t*, std::uint8_t*>> inner_loops;
+
+    for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
+        const auto& inst = program[i];
+        auto cur_off = static_cast<std::int32_t>(blob::normalize_offset(ptr));
+        switch (inst.op) {
+            case OpCode::Move: {
+                bump_ptr(inst.arg);
+                break;
+            }
+            case OpCode::MoveBack: {
+                bump_ptr(-static_cast<std::int64_t>(inst.arg));
+                break;
+            }
+            case OpCode::Add: {
+                auto val = static_cast<std::int8_t>(inst.arg);
+                if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                    blob::emit_add_reg(content, it->second, val);
+                } else {
+                    std::uint32_t dummy_edx = 0;
+                    bool has_edx = false;
+                    blob::emit_add_at_offset(content, cur_off, val, dummy_edx, has_edx);
+                }
+                break;
+            }
+            case OpCode::Set: {
+                auto val = static_cast<std::uint8_t>(inst.arg);
+                if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                    blob::emit_set_reg(content, it->second, val);
+                } else {
+                    std::uint32_t dummy_edx = 0;
+                    bool has_edx = false;
+                    blob::emit_set_at_offset(content, cur_off, val, dummy_edx, has_edx);
+                }
+                break;
+            }
+            case OpCode::LoopStart: {
+                if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                    blob::emit_test_reg(content, it->second);
+                } else {
+                    blob::emit_test_mem_at_offset(content, static_cast<std::uint32_t>(cur_off));
+                }
+                std::uint8_t* exit_patch = nullptr;
+                blob::emit_jcc_rel32_placeholder(content, true, exit_patch);
+                inner_loops.emplace_back(content, exit_patch);
+                break;
+            }
+            case OpCode::LoopEnd: {
+                auto [body_start, exit_patch] = inner_loops.back();
+                inner_loops.pop_back();
+                if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                    blob::emit_test_reg(content, it->second);
+                } else {
+                    blob::emit_test_mem_at_offset(content, static_cast<std::uint32_t>(cur_off));
+                }
+                std::uint8_t* back_patch = nullptr;
+                blob::emit_jcc_rel32_placeholder(content, false, back_patch);
+                auto back_rel = static_cast<std::int32_t>(body_start - content);
+                std::memcpy(back_patch, &back_rel, 4);
+                auto exit_rel = static_cast<std::int32_t>(content - (exit_patch + 4));
+                std::memcpy(exit_patch, &exit_rel, 4);
+                break;
+            }
+            case OpCode::MoveCell: {
+                auto dst_off = static_cast<std::int32_t>(blob::normalize_offset(cur_off + static_cast<std::int32_t>(inst.arg)));
+                if (auto src_it = reg_map.find(cur_off); src_it != reg_map.end()) {
+                    blob::emit_mov_cl_from_reg(content, src_it->second);
+                    blob::emit_set_reg(content, src_it->second, 0);
+                } else {
+                    if (cur_off == 0) {
+                        blob::emit_bytes(content, { 0x42, 0x8A, 0x0C, 0x33, 0x42, 0xC6, 0x04, 0x33, 0x00 });
+                    } else {
+                        blob::emit_wrap_offset(content, static_cast<std::uint32_t>(cur_off));
+                        blob::emit_bytes(content, { 0x8A, 0x0C, 0x13, 0xC6, 0x04, 0x13, 0x00 });
+                    }
+                }
+                if (dst_off != cur_off) {
+                    if (auto dst_it = reg_map.find(dst_off); dst_it != reg_map.end()) {
+                        blob::emit_add_reg_scaled_cl(content, dst_it->second, 1);
+                    } else {
+                        blob::emit_add_mem_scaled_cl(content, static_cast<std::uint32_t>(dst_off), 1);
+                    }
+                }
+                break;
+            }
+            case OpCode::LinearLoop: {
+                if (auto src_it = reg_map.find(cur_off); src_it != reg_map.end()) {
+                    blob::emit_mov_cl_from_reg(content, src_it->second);
+                    blob::emit_set_reg(content, src_it->second, 0);
+                } else {
+                    // mov cl, [rbx+r14/rdx]; mov [rbx+r14/rdx], 0
+                    if (cur_off == 0) {
+                        blob::emit_bytes(content, { 0x42, 0x8A, 0x0C, 0x33, 0x42, 0xC6, 0x04, 0x33, 0x00 });
+                    } else {
+                        blob::emit_wrap_offset(content, static_cast<std::uint32_t>(cur_off));
+                        blob::emit_bytes(content, { 0x8A, 0x0C, 0x13, 0xC6, 0x04, 0x13, 0x00 });
+                    }
+                }
+                for (const auto& [rel_off, factor] : linear_loops[inst.arg]) {
+                    if (rel_off == 0 || factor == 0) continue;
+                    auto dst_off = static_cast<std::int32_t>(blob::normalize_offset(cur_off + rel_off));
+                    if (dst_off == cur_off) continue;
+                    if (auto dst_it = reg_map.find(dst_off); dst_it != reg_map.end()) {
+                        blob::emit_add_reg_scaled_cl(content, dst_it->second, factor);
+                    } else {
+                        blob::emit_add_mem_scaled_cl(content, static_cast<std::uint32_t>(dst_off), factor);
+                    }
+                }
+                break;
+            }
+            default: {
+                return false;
+            }
+        }
+    }
+
+    // Outer loop back-edge check
+    if (auto it = reg_map.find(0); it != reg_map.end()) {
+        blob::emit_test_reg(content, it->second);
+    } else {
+        blob::emit_test_mem_at_offset(content, 0);
+    }
+    std::uint8_t* outer_back_patch = nullptr;
+    blob::emit_jcc_rel32_placeholder(content, false, outer_back_patch);
+    auto outer_back_rel = static_cast<std::int32_t>(outer_body_start - content);
+    std::memcpy(outer_back_patch, &outer_back_rel, 4);
+
+    // Store dirty cached cells back to memory
+    for (const auto& [off, reg_id] : cached_list) {
+        if (dirty[off]) {
+            blob::emit_store_reg(content, reg_id, static_cast<std::uint32_t>(off));
+        }
+    }
+
+    auto outer_exit_rel = static_cast<std::int32_t>(content - (outer_exit_patch + 4));
+    std::memcpy(outer_exit_patch, &outer_exit_rel, 4);
+
+    return true;
+}
+
 std::uint64_t write_bf(
     JitFunction& jfn,
     std::vector<Instruction>& program,
@@ -46,6 +310,22 @@ std::uint64_t write_bf(
     std::uint8_t* content = jfn.content;
     std::vector<std::size_t> loop_stack;
     bool use_avx2 = blob::cpu_supports_avx2();
+
+    // Precompute matching brackets for hot-loop register caching
+    std::vector<std::size_t> match_bracket(program.size(), 0);
+    {
+        std::vector<std::size_t> bstack;
+        for (std::size_t i = 0; i < program.size(); ++i) {
+            if (program[i].op == OpCode::LoopStart) {
+                bstack.push_back(i);
+            } else if (program[i].op == OpCode::LoopEnd && !bstack.empty()) {
+                std::size_t open = bstack.back();
+                bstack.pop_back();
+                match_bracket[open] = i;
+                match_bracket[i] = open;
+            }
+        }
+    }
 
     blob::add_prologue(content);
     blob::add_move_args(content);
@@ -80,7 +360,8 @@ std::uint64_t write_bf(
         ptr_off = 0;
     };
 
-    for (const auto& inst : program) {
+    for (std::size_t idx = 0; idx < program.size(); ++idx) {
+        const auto& inst = program[idx];
         switch (inst.op) {
             case OpCode::Add: {
                 auto& op = pending[ptr_off];
@@ -117,6 +398,11 @@ std::uint64_t write_bf(
             }
             case OpCode::LoopStart: {
                 flush_pending();
+                std::size_t close_idx = match_bracket[idx];
+                if (close_idx > idx && try_emit_cached_loop(content, program, { .open_idx = idx, .close_idx = close_idx }, linear_loops)) {
+                    idx = close_idx;
+                    break;
+                }
                 loop_stack.push_back(content - jfn.content);
                 blob::add_loop_start(content, 0);
                 break;

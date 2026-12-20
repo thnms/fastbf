@@ -132,7 +132,10 @@ inline void optimize(std::vector<Instruction>& program, const std::vector<Linear
                     reset_known();
                     break;
                 }
-                case OpCode::Input:
+                case OpCode::Input: {
+                    known.erase(ptr);
+                    break;
+                }
                 case OpCode::LoopEnd:
                 case OpCode::TrapInfLoop:
                 case OpCode::MoveCell: {
