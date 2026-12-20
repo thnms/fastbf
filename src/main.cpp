@@ -782,19 +782,31 @@ constexpr std::uint8_t aot_epilogue[] = { // NOLINT(modernize-avoid-c-arrays)
 int main(int argc, char *argv[]) {
     cxxopts::Options options("fastbf", "Simple JIT Interpreter for Brainfuck");
     options.add_options()
+        ("h,help", "Show help")
         ("f,file", "Brainfuck program file to run", cxxopts::value<std::string>())
         ("q,no-output", "No output (ignores '.' (print), but does not ignore ',' (input))")
         ("c,compile", "Compiles program and saves executable at specified path.",
             cxxopts::value<std::string>()
-                ->implicit_value(current_os == OSType::Unix ? "a" : "a.exe")
         )
         ("k,keep-tmp", "Keep temporary files")
         ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime (JIT mode)");
     options.parse_positional({ "file" });
 
-    auto parsed_args = options.parse(argc, argv);
+    cxxopts::ParseResult parsed_args;
+    try {
+        parsed_args = options.parse(argc, argv);
+    } catch (const cxxopts::exceptions::exception& e) {
+        std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m " << e.what() << '\n';
+        return 1;
+    }
+
+    if (parsed_args.contains("help") || !parsed_args.contains("file")) {
+        std::cout << options.help() << '\n';
+        return parsed_args.contains("help") ? 0 : 1;
+    }
 
     std::optional<std::string> compile_output_name = parsed_args["compile"].as_optional<std::string>();
+    bool keep_tmp = parsed_args["keep-tmp"].as<bool>();
     bool trap_inf = parsed_args["trap-inf"].as<bool>();
     if (trap_inf && compile_output_name.has_value()) {
         std::cerr << "\x1b[1;33m[fastbf] 경고:\x1b[0m --trap-inf는 현재 JIT 모드에서만 지원됩니다. (-c에서는 비활성화)\n";
@@ -805,7 +817,7 @@ int main(int argc, char *argv[]) {
     std::ifstream file(src_path, std::ios::binary);
 
     if (!file.good()) {
-        std::cout << "File not found" << "\n";
+        std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m 파일을 찾을 수 없습니다: " << src_path.string() << '\n';
         return 1;
     }
     JitFunction jfn(jit_function_size); // 5 MiB
@@ -821,35 +833,57 @@ int main(int argc, char *argv[]) {
             batch_const_outputs(program, const_strings, parsed_args["no-output"].as<bool>());
             len = write_bf(jfn, program, linear_loops, const_strings, compile_output_name.has_value(), parsed_args["no-output"].as<bool>());
         } catch (std::runtime_error &e) {
-            std::cout << "파싱 에러: " << e.what() << '\n';
+            std::cerr << "\x1b[1;31m[fastbf] 파싱 에러:\x1b[0m " << e.what() << '\n';
             return 1;
         }
         jfn.end();
 
     if (compile_output_name.has_value()) {
-        std::ofstream out(".temp.s"); // TODO: thnms - do something when file exists
+        auto cleanup_tmp = [&] {
+            if (!keep_tmp) {
+                std::error_code ec;
+                std::filesystem::remove(".temp.s", ec);
+                std::filesystem::remove(".temp.o", ec);
+            }
+        };
+
+        std::ofstream out(".temp.s");
+        if (!out.good()) {
+            std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m 임시 파일(.temp.s)을 생성할 수 없습니다.\n";
+            return 1;
+        }
 
         out << aot_prologue;
-        std::uint8_t *content_end = jfn.content + len;
-        for (std::uint8_t *ptr = jfn.content; ptr < content_end; ptr++) {
-            out << static_cast<int>(*ptr);
-            if (ptr != content_end-1) { out << ", "; }
+        if (len == 0) {
+            out << "0x90"; // nop when program is empty (e.g. -q with compile-time folded program)
+        } else {
+            std::uint8_t *content_end = jfn.content + len;
+            for (std::uint8_t *ptr = jfn.content; ptr < content_end; ptr++) {
+                out << static_cast<int>(*ptr);
+                if (ptr != content_end - 1) { out << ", "; }
+            }
         }
         out << '\n' << aot_epilogue;
         out.close();
 
-        // TODO: thnms - Error handling for std::system (if std::system return value is not 0)
-        // TODO: thnms - Remove std::system (Uses system shell so it can break on some platforms)
-        std::system(("nasm -f " + std::string(current_os == OSType::WindowsNT ? "win64" : "elf64") + " .temp.s -o .temp.o").c_str());
-        if constexpr (current_os == OSType::WindowsNT) {
-            std::system(("clang .temp.o -target x86_64-w64-windows-gnu -o " + *compile_output_name + " -lucrt").c_str());
-        } else {
-            std::system(("clang .temp.o -target x86_64-unknown-linux-gnu -o " + *compile_output_name + " -lc").c_str());
+        std::string nasm_cmd = std::string("nasm -f ") + (current_os == OSType::WindowsNT ? "win64" : "elf64") + " .temp.s -o .temp.o";
+        if (std::system(nasm_cmd.c_str()) != 0) {
+            std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m nasm 어셈블에 실패했습니다.\n";
+            cleanup_tmp();
+            return 1;
         }
-        if (!parsed_args["keep-tmp"].as<bool>()) {
-            std::filesystem::remove(".temp.s");
-            std::filesystem::remove(".temp.o");
+
+        std::string quoted_out = "\"" + *compile_output_name + "\"";
+        std::string clang_cmd = (current_os == OSType::WindowsNT)
+            ? ("clang .temp.o -target x86_64-w64-windows-gnu -o " + quoted_out + " -lucrt")
+            : ("clang .temp.o -target x86_64-unknown-linux-gnu -o " + quoted_out + " -lc");
+        if (std::system(clang_cmd.c_str()) != 0) {
+            std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m clang 링크에 실패했습니다.\n";
+            cleanup_tmp();
+            return 1;
         }
+
+        cleanup_tmp();
     } else {
         BrainfuckState state;
         std::int64_t putchar_addr;
