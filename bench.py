@@ -112,7 +112,7 @@ def run_single(
 
     bf_path = str(bf_file.resolve())
     jit_cmd = [bin_path, *extra_flags, bf_path]
-    compile_cmd = [bin_path, *extra_flags, bf_path, f"--compile={aot_exe}"]
+    compile_cmd = [bin_path, *extra_flags, "-c", "-o", str(aot_exe), bf_path]
     aot_run_cmd = [str(aot_exe)]
 
     print(f"\n=== {bf_file} ===")
