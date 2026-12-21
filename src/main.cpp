@@ -494,7 +494,8 @@ int main(int argc, char* argv[]) {
         ("q,no-output", "No output (ignores '.' (print), but does not ignore ',' (input))")
         ("c,compile", "Compiles program and saves executable at specified path.", cxxopts::value<std::string>())
         ("k,keep-tmp", "Keep temporary files")
-        ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime");
+        ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime")
+        ("avx2", "Use AVX2 32-byte scan loops in AOT (-c) output (requires AVX2 CPU)");
     options.parse_positional({ "file" });
 
     cxxopts::ParseResult parsed_args;
@@ -514,6 +515,7 @@ int main(int argc, char* argv[]) {
     bool keep_tmp = parsed_args["keep-tmp"].as<bool>();
     bool no_output = parsed_args["no-output"].as<bool>();
     bool trap_inf = parsed_args["trap-inf"].as<bool>();
+    bool aot_avx2 = parsed_args["avx2"].as<bool>();
 
     std::filesystem::path src_path(parsed_args["file"].as<std::string>());
     std::ifstream file(src_path, std::ios::binary);
@@ -551,7 +553,7 @@ int main(int argc, char* argv[]) {
         }
 
         try {
-            emit_nasm(out, program, linear_loops, const_strings, no_output);
+            emit_nasm(out, program, linear_loops, const_strings, no_output, aot_avx2);
         } catch (const std::runtime_error& e) {
             out.close();
             cleanup_tmp();

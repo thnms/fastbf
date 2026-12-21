@@ -17,7 +17,8 @@ inline void emit_nasm(
     const std::vector<Instruction>& program,
     const std::vector<LinearLoop>& linear_loops,
     const std::vector<std::string>& const_strings,
-    bool no_output
+    bool no_output,
+    bool use_avx2 = false
 ) {
     constexpr bool is_win = (current_os == OSType::WindowsNT);
     constexpr bool is_u16 = (memory_size == 65536);
@@ -535,7 +536,49 @@ inline void emit_nasm(
                 auto step = static_cast<std::uint32_t>(inst.arg);
                 out << "    cmp byte [rbx + r14], 0\n";
                 out << "    je .S" << id << "_done\n";
-                if (is_u16 && step == 1) {
+                if (is_u16 && step == 1 && use_avx2) {
+                    out << "    vpxor ymm0, ymm0, ymm0\n";
+                    out << ".S" << id << "_avx:\n";
+                    if (right) {
+                        out << "    cmp r14d, " << (memory_size - 32) << "\n";
+                        out << "    ja .S" << id << "_scalar\n";
+                        out << "    vmovdqu ymm1, [rbx + r14]\n";
+                        out << "    vpcmpeqb ymm1, ymm1, ymm0\n";
+                        out << "    vpmovmskb eax, ymm1\n";
+                        out << "    test eax, eax\n";
+                        out << "    jnz .S" << id << "_found\n";
+                        out << "    add r14d, 32\n";
+                        out << "    jmp .S" << id << "_avx\n";
+                        out << ".S" << id << "_found:\n";
+                        out << "    bsf eax, eax\n";
+                        out << "    add r14d, eax\n";
+                        out << "    vzeroupper\n";
+                        out << "    jmp .S" << id << "_done\n";
+                    } else {
+                        out << "    cmp r14d, 31\n";
+                        out << "    jb .S" << id << "_scalar\n";
+                        out << "    vmovdqu ymm1, [rbx + r14 - 31]\n";
+                        out << "    vpcmpeqb ymm1, ymm1, ymm0\n";
+                        out << "    vpmovmskb eax, ymm1\n";
+                        out << "    test eax, eax\n";
+                        out << "    jnz .S" << id << "_found\n";
+                        out << "    sub r14d, 32\n";
+                        out << "    movzx r14d, r14w\n";
+                        out << "    jmp .S" << id << "_avx\n";
+                        out << ".S" << id << "_found:\n";
+                        out << "    bsr eax, eax\n";
+                        out << "    lea r14d, [r14 + rax - 31]\n";
+                        out << "    vzeroupper\n";
+                        out << "    jmp .S" << id << "_done\n";
+                    }
+                    out << ".S" << id << "_scalar:\n";
+                    out << "    cmp byte [rbx + r14], 0\n";
+                    out << "    je .S" << id << "_done_vu\n";
+                    emit_move_r14(1, right);
+                    out << "    jmp .S" << id << "_avx\n";
+                    out << ".S" << id << "_done_vu:\n";
+                    out << "    vzeroupper\n";
+                } else if (is_u16 && step == 1) {
                     out << "    pxor xmm0, xmm0\n";
                     out << ".S" << id << "_sse:\n";
                     if (right) {

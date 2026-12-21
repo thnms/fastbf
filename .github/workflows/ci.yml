@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang nasm
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Build fastbf
+        run: xmake f -m release --toolchain=clang -y && xmake build fastbf
+
+      - name: Download bfoptimization benchmarks
+        run: |
+          mkdir -p samples
+          BASE="https://raw.githubusercontent.com/matslina/bfoptimization/master/progs"
+          for f in factor.b dbfi.b long.b awib-0.4.b; do
+            curl -sfL "$BASE/$f" -o "samples/$f"
+            curl -sfL "$BASE/$f.in" -o "samples/$f.in"
+            curl -sfL "$BASE/$f.out" -o "samples/$f.out"
+          done
+
+      - name: Test JIT and AOT
+        shell: bash
+        run: |
+          EXE="./build/linux/x86_64/release/fastbf"
+          for f in factor.b dbfi.b long.b awib-0.4.b; do
+            echo "=== JIT: $f ==="
+            "$EXE" "samples/$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
+            echo "=== AOT: $f ==="
+            "$EXE" -c "/tmp/aot_$f" "samples/$f"
+            "/tmp/aot_$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
+          done
+
+          echo "=== --trap-inf ==="
+          printf '>>>+[]' > /tmp/inf_hit.b
+          printf '>>>[]' > /tmp/inf_skip.b
+          if "$EXE" --trap-inf /tmp/inf_hit.b; then exit 1; fi
+          "$EXE" --trap-inf /tmp/inf_skip.b
+
+          echo "=== hello.b (partial_eval + PrintString) ==="
+          printf '++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.' > /tmp/hello.b
+          test "$("$EXE" /tmp/hello.b)" = "Hello World!"
+          "$EXE" -c /tmp/aot_hello /tmp/hello.b
+          test "$(/tmp/aot_hello)" = "Hello World!"
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 CLANG64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-xmake
+            curl
+            diffutils
+
+      - name: Build fastbf
+        run: xmake f -p mingw -a x86_64 -m release --toolchain=clang -y && xmake build fastbf
+
+      - name: Download bfoptimization benchmarks
+        run: |
+          mkdir -p samples
+          BASE="https://raw.githubusercontent.com/matslina/bfoptimization/master/progs"
+          for f in factor.b dbfi.b long.b awib-0.4.b; do
+            curl -sfL "$BASE/$f" -o "samples/$f"
+            curl -sfL "$BASE/$f.in" -o "samples/$f.in"
+            curl -sfL "$BASE/$f.out" -o "samples/$f.out"
+          done
+
+      - name: Test JIT and AOT
+        run: |
+          EXE="./build/mingw/x86_64/release/fastbf.exe"
+          for f in factor.b dbfi.b long.b awib-0.4.b; do
+            echo "=== JIT: $f ==="
+            "$EXE" "samples/$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
+            echo "=== AOT: $f ==="
+            "$EXE" -c "aot_${f}.exe" "samples/$f"
+            "./aot_${f}.exe" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
+          done
+
+          echo "=== --trap-inf ==="
+          printf '>>>+[]' > inf_hit.b
+          printf '>>>[]' > inf_skip.b
+          if "$EXE" --trap-inf inf_hit.b; then exit 1; fi
+          "$EXE" --trap-inf inf_skip.b
+
+          echo "=== hello.b (partial_eval + PrintString) ==="
+          printf '++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.' > hello.b
+          test "$("$EXE" hello.b | tr -d '\r')" = "Hello World!"
+          "$EXE" -c aot_hello.exe hello.b
+          test "$(./aot_hello.exe | tr -d '\r')" = "Hello World!"
