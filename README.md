@@ -64,15 +64,20 @@ fastbf --trap-inf program.b
 | `-q, --no-output` | Ignore `.` output (still executes `,` input) |
 | `-k, --keep-tmp` | Keep `.temp.s` and `.temp.o` in `-c` mode |
 
-## Benchmarks (`matslina/bfoptimization`)
+## Benchmarks (`matslina/bfoptimization` & `life.bf`)
 
-Measured on Windows x64 (median, after optimizations):
+Measured on Windows x64 (`bench.py`, stdout redirected to `DEVNULL`):
 
-| Program | JIT | AOT (SSE2) |
-|---|---:|---:|
-| `hanoi.b` | ~0.042s | ~0.032s |
-| `long.b` | ~0.129s | ~0.114s |
-| `factor.b` | ~0.318s | ~0.296s |
-| `awib-0.4.b` | ~0.343s | ~0.312s |
-| `dbfi.b` | ~0.499s | ~0.675s *(AVX2: ~0.783s on cold run)* |
-| `mandelbrot.b` | ~0.726s | ~0.865s |
+| Program | JIT | AOT Compile | AOT Run (SSE2) |
+|---|---:|---:|---:|
+| `hanoi.b` | 0.040s | 0.810s | 0.022s |
+| `life.bf` | 0.032s | 0.221s | 0.027s |
+| `long.b` | 0.099s | 0.169s | 0.092s |
+| `factor.b` | 0.261s | 0.220s | 0.250s |
+| `awib-0.4.b` | 0.567s | 6.193s | 0.329s |
+| `dbfi.b` | 0.486s | 0.185s | 0.550s |
+| `mandelbrot.b` | 0.681s | 0.782s | 0.657s |
+
+## Something
+
+Built by Antigravity after commit `ff216d03c5c83b66`.
