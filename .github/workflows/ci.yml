@@ -20,6 +20,13 @@ jobs:
       - name: Setup xmake
         uses: xmake-io/github-action-setup-xmake@v1
 
+      - name: Build assembly blobs
+        run: |
+          mkdir -p blobs
+          for f in asm/*.asm; do
+            nasm -f bin "$f" -o "blobs/$(basename "$f" .asm).bin"
+          done
+
       - name: Build fastbf
         run: xmake f -m release --toolchain=clang -y && xmake build fastbf
 
@@ -76,6 +83,14 @@ jobs:
             mingw-w64-clang-x86_64-xmake
             curl
             diffutils
+            git
+
+      - name: Build assembly blobs
+        run: |
+          mkdir -p blobs
+          for f in asm/*.asm; do
+            nasm -f bin "$f" -o "blobs/$(basename "$f" .asm).bin"
+          done
 
       - name: Build fastbf
         run: xmake f -p mingw -a x86_64 -m release --toolchain=clang -y && xmake build fastbf
