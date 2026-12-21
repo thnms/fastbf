@@ -80,9 +80,14 @@ inline void emit_nasm(
     out << "    push r13\n";
     out << "    push r14\n";
     out << "    sub rsp, " << (is_win ? 40 : 8) << "\n";
-    out << "    mov rbx, tape\n";
-    out << "    mov r12, putchar\n";
-    out << "    mov r13, getchar\n";
+    out << "    lea rbx, [rel tape]\n";
+    if constexpr (is_win) {
+        out << "    mov r12, putchar\n";
+        out << "    mov r13, getchar\n";
+    } else {
+        out << "    mov r12, [rel putchar wrt ..got]\n";
+        out << "    mov r13, [rel getchar wrt ..got]\n";
+    }
     out << "    xor r14d, r14d\n\n";
 
     auto emit_wrap_edx = [&](std::uint32_t pos_offset) {
@@ -687,8 +692,9 @@ inline void emit_nasm(
                         out << "    lea rdi, [rel str_" << inst.arg << "]\n";
                         out << "    mov esi, 1\n";
                         out << "    mov edx, " << len << "\n";
-                        out << "    mov rcx, [rel stdout]\n";
-                        out << "    call fwrite\n";
+                        out << "    mov rcx, [rel stdout wrt ..got]\n";
+                        out << "    mov rcx, [rcx]\n";
+                        out << "    call fwrite wrt ..plt\n";
                     }
                 }
                 break;
@@ -715,9 +721,9 @@ inline void emit_nasm(
             out << "    call exit\n";
         } else {
             out << "    lea rdi, [rel inf_msg]\n";
-            out << "    call puts\n";
+            out << "    call puts wrt ..plt\n";
             out << "    mov edi, 1\n";
-            out << "    call exit\n";
+            out << "    call exit wrt ..plt\n";
         }
     }
 }

@@ -593,7 +593,7 @@ int main(int argc, char* argv[]) {
         std::string quoted_out = "\"" + compile_output_name + "\"";
         std::string clang_cmd = (current_os == OSType::WindowsNT)
             ? ("clang .temp.o -target x86_64-w64-windows-gnu -o " + quoted_out + " -lucrt")
-            : ("clang .temp.o -target x86_64-unknown-linux-gnu -no-pie -o " + quoted_out + " -lc");
+            : ("clang .temp.o -target x86_64-unknown-linux-gnu -o " + quoted_out + " -lc");
         if (std::system(clang_cmd.c_str()) != 0) {
             std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m clang 링크에 실패했습니다.\n";
             cleanup_tmp();
