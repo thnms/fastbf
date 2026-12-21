@@ -492,10 +492,12 @@ int main(int argc, char* argv[]) {
         ("h,help", "Show help")
         ("f,file", "Brainfuck program file to run", cxxopts::value<std::string>())
         ("q,no-output", "No output (ignores '.' (print), but does not ignore ',' (input))")
-        ("c,compile", "Compiles program and saves executable at specified path.", cxxopts::value<std::string>())
-        ("k,keep-tmp", "Keep temporary files")
+        ("c,compile", "Compile program to an executable (AOT mode)")
+        ("o,output", "Output path for -c (default: a.exe on Windows, a on Linux)", cxxopts::value<std::string>())
+        ("emit-asm", "Write generated NASM assembly to the specified file without assembling/linking", cxxopts::value<std::string>())
+        ("k,keep-tmp", "Keep temporary files (.temp.s, .temp.o)")
         ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime")
-        ("avx2", "Use AVX2 32-byte scan loops in AOT (-c) output (requires AVX2 CPU)");
+        ("avx2", "Use AVX2 32-byte scan loops in AOT (-c / --emit-asm) output (requires AVX2 CPU)");
     options.parse_positional({ "file" });
 
     cxxopts::ParseResult parsed_args;
@@ -511,7 +513,11 @@ int main(int argc, char* argv[]) {
         return parsed_args.contains("help") ? 0 : 1;
     }
 
-    std::optional<std::string> compile_output_name = parsed_args["compile"].as_optional<std::string>();
+    bool do_compile = parsed_args["compile"].as<bool>();
+    std::string compile_output_name = parsed_args["output"].as_optional<std::string>().value_or(
+        current_os == OSType::WindowsNT ? "a.exe" : "a"
+    );
+    std::optional<std::string> emit_asm_path = parsed_args["emit-asm"].as_optional<std::string>();
     bool keep_tmp = parsed_args["keep-tmp"].as<bool>();
     bool no_output = parsed_args["no-output"].as<bool>();
     bool trap_inf = parsed_args["trap-inf"].as<bool>();
@@ -537,7 +543,22 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    if (compile_output_name.has_value()) {
+    if (emit_asm_path.has_value()) {
+        std::ofstream out(*emit_asm_path);
+        if (!out.good()) {
+            std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m 출력 파일(" << *emit_asm_path << ")을 생성할 수 없습니다.\n";
+            return 1;
+        }
+        try {
+            emit_nasm(out, program, linear_loops, const_strings, no_output, aot_avx2);
+        } catch (const std::runtime_error& e) {
+            std::cerr << "\x1b[1;31m[fastbf] 코드 생성 에러:\x1b[0m " << e.what() << '\n';
+            return 1;
+        }
+        return 0;
+    }
+
+    if (do_compile) {
         auto cleanup_tmp = [&] {
             if (!keep_tmp) {
                 std::error_code ec;
@@ -569,7 +590,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        std::string quoted_out = "\"" + *compile_output_name + "\"";
+        std::string quoted_out = "\"" + compile_output_name + "\"";
         std::string clang_cmd = (current_os == OSType::WindowsNT)
             ? ("clang .temp.o -target x86_64-w64-windows-gnu -o " + quoted_out + " -lucrt")
             : ("clang .temp.o -target x86_64-unknown-linux-gnu -o " + quoted_out + " -lc");

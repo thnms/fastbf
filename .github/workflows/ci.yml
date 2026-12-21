@@ -48,7 +48,7 @@ jobs:
             echo "=== JIT: $f ==="
             "$EXE" "samples/$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
             echo "=== AOT: $f ==="
-            "$EXE" -c "/tmp/aot_$f" "samples/$f"
+            "$EXE" -c -o "/tmp/aot_$f" "samples/$f"
             "/tmp/aot_$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
           done
 
@@ -61,7 +61,7 @@ jobs:
           echo "=== hello.b (partial_eval + PrintString) ==="
           printf '++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.' > /tmp/hello.b
           test "$("$EXE" /tmp/hello.b)" = "Hello World!"
-          "$EXE" -c /tmp/aot_hello /tmp/hello.b
+          "$EXE" -c -o /tmp/aot_hello /tmp/hello.b
           test "$(/tmp/aot_hello)" = "Hello World!"
 
   windows:
@@ -112,7 +112,7 @@ jobs:
             echo "=== JIT: $f ==="
             "$EXE" "samples/$f" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
             echo "=== AOT: $f ==="
-            "$EXE" -c "aot_${f}.exe" "samples/$f"
+            "$EXE" -c -o "aot_${f}.exe" "samples/$f"
             "./aot_${f}.exe" < "samples/$f.in" | tr -d '\r' | diff -u <(tr -d '\r' < "samples/$f.out") -
           done
 
@@ -125,5 +125,5 @@ jobs:
           echo "=== hello.b (partial_eval + PrintString) ==="
           printf '++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.' > hello.b
           test "$("$EXE" hello.b | tr -d '\r')" = "Hello World!"
-          "$EXE" -c aot_hello.exe hello.b
+          "$EXE" -c -o aot_hello.exe hello.b
           test "$(./aot_hello.exe | tr -d '\r')" = "Hello World!"
