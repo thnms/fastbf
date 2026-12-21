@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -170,7 +171,263 @@ inline void emit_nasm(
         ptr_off = 0;
     };
 
-    for (const auto& inst : program) {
+    std::vector<std::size_t> match_bracket(program.size(), 0);
+    {
+        std::vector<std::size_t> bstack;
+        for (std::size_t i = 0; i < program.size(); ++i) {
+            if (program[i].op == OpCode::LoopStart) {
+                bstack.push_back(i);
+            } else if (program[i].op == OpCode::LoopEnd && !bstack.empty()) {
+                std::size_t open = bstack.back();
+                bstack.pop_back();
+                match_bracket[open] = i;
+                match_bracket[i] = open;
+            }
+        }
+    }
+
+    auto try_emit_cached_loop_nasm = [&](std::size_t open_idx, std::size_t close_idx) -> bool {
+        static constexpr const char* reg8_names[4] = { "r8b", "r9b", "r10b", "r11b" };
+        static constexpr const char* reg32_names[4] = { "r8d", "r9d", "r10d", "r11d" };
+
+        std::int32_t ptr = 0;
+        std::vector<std::int32_t> loop_entry_ptr;
+        std::map<std::int32_t, std::size_t> freq;
+        std::map<std::int32_t, bool> dirty;
+
+        auto bump_ptr = [&](std::int64_t delta) {
+            std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(memory_size);
+            if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+            ptr = static_cast<std::int32_t>(mod);
+        };
+
+        auto touch = [&](std::int32_t off, bool is_write, std::size_t weight) {
+            auto norm = static_cast<std::int32_t>(blob::normalize_offset(off));
+            freq[norm] += weight;
+            if (is_write) dirty[norm] = true;
+        };
+
+        loop_entry_ptr.push_back(0);
+        touch(0, false, 1);
+
+        for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
+            const auto& inner = program[i];
+            std::size_t weight = 1U + (loop_entry_ptr.size() * 4U);
+            switch (inner.op) {
+                case OpCode::Move: bump_ptr(inner.arg); break;
+                case OpCode::MoveBack: bump_ptr(-static_cast<std::int64_t>(inner.arg)); break;
+                case OpCode::Add:
+                case OpCode::Set: touch(ptr, true, weight); break;
+                case OpCode::LoopStart: loop_entry_ptr.push_back(ptr); touch(ptr, false, weight); break;
+                case OpCode::LoopEnd:
+                    if (loop_entry_ptr.empty() || ptr != loop_entry_ptr.back()) return false;
+                    touch(ptr, false, weight);
+                    loop_entry_ptr.pop_back();
+                    break;
+                case OpCode::MoveCell:
+                    touch(ptr, true, weight);
+                    touch(ptr + static_cast<std::int32_t>(inner.arg), true, weight);
+                    break;
+                case OpCode::LinearLoop:
+                    touch(ptr, true, weight);
+                    for (const auto& [rel_off, factor] : linear_loops[inner.arg]) {
+                        if (factor != 0) touch(ptr + rel_off, true, weight);
+                    }
+                    break;
+                case OpCode::Print:
+                case OpCode::Input:
+                case OpCode::ScanRight:
+                case OpCode::ScanLeft:
+                case OpCode::TrapInfLoop:
+                case OpCode::PrintString:
+                    return false;
+            }
+        }
+
+        if (loop_entry_ptr.size() != 1 || ptr != loop_entry_ptr.back() || freq.empty()) {
+            return false;
+        }
+
+        std::vector<std::pair<std::int32_t, std::size_t>> ranked(freq.begin(), freq.end());
+        std::ranges::sort(ranked, [](const auto& a, const auto& b) { return a.second > b.second; });
+
+        std::map<std::int32_t, std::uint8_t> reg_map;
+        std::vector<std::pair<std::int32_t, std::uint8_t>> cached_list;
+        std::size_t num_regs = std::min<std::size_t>(4, ranked.size());
+        for (std::size_t r = 0; r < num_regs; ++r) {
+            auto reg_id = static_cast<std::uint8_t>(r);
+            reg_map[ranked[r].first] = reg_id;
+            cached_list.emplace_back(ranked[r].first, reg_id);
+        }
+
+        std::size_t outer_id = label_counter++;
+        out << "    cmp byte [rbx + r14], 0\n";
+        out << "    je .L" << outer_id << "_end\n";
+
+        for (const auto& [off, reg_id] : cached_list) {
+            if (off == 0) {
+                out << "    mov " << reg8_names[reg_id] << ", byte [rbx + r14]\n";
+            } else {
+                emit_wrap_edx(static_cast<std::uint32_t>(off));
+                out << "    mov " << reg8_names[reg_id] << ", byte [rbx + rdx]\n";
+            }
+        }
+
+        out << ".L" << outer_id << "_start:\n";
+        ptr = 0;
+        std::vector<std::size_t> inner_ids;
+
+        for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
+            const auto& inner = program[i];
+            auto cur_off = static_cast<std::int32_t>(blob::normalize_offset(ptr));
+            switch (inner.op) {
+                case OpCode::Move: bump_ptr(inner.arg); break;
+                case OpCode::MoveBack: bump_ptr(-static_cast<std::int64_t>(inner.arg)); break;
+                case OpCode::Add: {
+                    auto sval = static_cast<std::int8_t>(inner.arg);
+                    if (sval == 0) break;
+                    if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                        const char* rname = reg8_names[it->second];
+                        if (sval == 1) out << "    inc " << rname << "\n";
+                        else if (sval == -1) out << "    dec " << rname << "\n";
+                        else out << "    add " << rname << ", " << static_cast<unsigned int>(static_cast<std::uint8_t>(sval)) << "\n";
+                    } else {
+                        const char* addr = "[rbx + r14]";
+                        if (cur_off != 0) {
+                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            addr = "[rbx + rdx]";
+                        }
+                        if (sval == 1) out << "    inc byte " << addr << "\n";
+                        else if (sval == -1) out << "    dec byte " << addr << "\n";
+                        else out << "    add byte " << addr << ", " << static_cast<unsigned int>(static_cast<std::uint8_t>(sval)) << "\n";
+                    }
+                    break;
+                }
+                case OpCode::Set: {
+                    auto uval = static_cast<std::uint8_t>(inner.arg);
+                    if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                        if (uval == 0) out << "    xor " << reg32_names[it->second] << ", " << reg32_names[it->second] << "\n";
+                        else out << "    mov " << reg8_names[it->second] << ", " << static_cast<unsigned int>(uval) << "\n";
+                    } else {
+                        const char* addr = "[rbx + r14]";
+                        if (cur_off != 0) {
+                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            addr = "[rbx + rdx]";
+                        }
+                        out << "    mov byte " << addr << ", " << static_cast<unsigned int>(uval) << "\n";
+                    }
+                    break;
+                }
+                case OpCode::LoopStart: {
+                    std::size_t lid = label_counter++;
+                    inner_ids.push_back(lid);
+                    if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                        out << "    test " << reg8_names[it->second] << ", " << reg8_names[it->second] << "\n";
+                    } else {
+                        if (cur_off == 0) out << "    cmp byte [rbx + r14], 0\n";
+                        else {
+                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            out << "    cmp byte [rbx + rdx], 0\n";
+                        }
+                    }
+                    out << "    je .L" << lid << "_end\n";
+                    out << ".L" << lid << "_start:\n";
+                    break;
+                }
+                case OpCode::LoopEnd: {
+                    std::size_t lid = inner_ids.back();
+                    inner_ids.pop_back();
+                    if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
+                        out << "    test " << reg8_names[it->second] << ", " << reg8_names[it->second] << "\n";
+                    } else {
+                        if (cur_off == 0) out << "    cmp byte [rbx + r14], 0\n";
+                        else {
+                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            out << "    cmp byte [rbx + rdx], 0\n";
+                        }
+                    }
+                    out << "    jne .L" << lid << "_start\n";
+                    out << ".L" << lid << "_end:\n";
+                    break;
+                }
+                case OpCode::MoveCell:
+                case OpCode::LinearLoop: {
+                    if (auto src_it = reg_map.find(cur_off); src_it != reg_map.end()) {
+                        out << "    mov cl, " << reg8_names[src_it->second] << "\n";
+                        out << "    xor " << reg32_names[src_it->second] << ", " << reg32_names[src_it->second] << "\n";
+                    } else if (cur_off == 0) {
+                        out << "    mov cl, byte [rbx + r14]\n";
+                        out << "    mov byte [rbx + r14], 0\n";
+                    } else {
+                        emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                        out << "    mov cl, byte [rbx + rdx]\n";
+                        out << "    mov byte [rbx + rdx], 0\n";
+                    }
+
+                    auto emit_target = [&](std::int32_t dst_off, std::int8_t factor) {
+                        if (dst_off == cur_off || factor == 0) return;
+                        if (auto dst_it = reg_map.find(dst_off); dst_it != reg_map.end()) {
+                            const char* dname = reg8_names[dst_it->second];
+                            if (factor == 1) out << "    add " << dname << ", cl\n";
+                            else if (factor == -1) out << "    sub " << dname << ", cl\n";
+                            else {
+                                out << "    movzx eax, cl\n";
+                                out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
+                                out << "    add " << dname << ", al\n";
+                            }
+                        } else {
+                            const char* addr = "[rbx + r14]";
+                            if (dst_off != 0) {
+                                emit_wrap_edx(static_cast<std::uint32_t>(dst_off));
+                                addr = "[rbx + rdx]";
+                            }
+                            if (factor == 1) out << "    add byte " << addr << ", cl\n";
+                            else if (factor == -1) out << "    sub byte " << addr << ", cl\n";
+                            else {
+                                out << "    movzx eax, cl\n";
+                                out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
+                                out << "    add byte " << addr << ", al\n";
+                            }
+                        }
+                    };
+
+                    if (inner.op == OpCode::MoveCell) {
+                        emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + static_cast<std::int32_t>(inner.arg))), 1);
+                    } else {
+                        for (const auto& [rel_off, factor] : linear_loops[inner.arg]) {
+                            emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + rel_off)), factor);
+                        }
+                    }
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        if (auto it = reg_map.find(0); it != reg_map.end()) {
+            out << "    test " << reg8_names[it->second] << ", " << reg8_names[it->second] << "\n";
+        } else {
+            out << "    cmp byte [rbx + r14], 0\n";
+        }
+        out << "    jne .L" << outer_id << "_start\n";
+
+        for (const auto& [off, reg_id] : cached_list) {
+            if (dirty[off]) {
+                if (off == 0) {
+                    out << "    mov byte [rbx + r14], " << reg8_names[reg_id] << "\n";
+                } else {
+                    emit_wrap_edx(static_cast<std::uint32_t>(off));
+                    out << "    mov byte [rbx + rdx], " << reg8_names[reg_id] << "\n";
+                }
+            }
+        }
+        out << ".L" << outer_id << "_end:\n";
+        return true;
+    };
+
+    for (std::size_t idx = 0; idx < program.size(); ++idx) {
+        const auto& inst = program[idx];
         switch (inst.op) {
             case OpCode::Add: {
                 auto& op = pending[ptr_off];
@@ -214,6 +471,11 @@ inline void emit_nasm(
             }
             case OpCode::LoopStart: {
                 flush_pending();
+                std::size_t close_idx = match_bracket[idx];
+                if (close_idx > idx && try_emit_cached_loop_nasm(idx, close_idx)) {
+                    idx = close_idx;
+                    break;
+                }
                 std::size_t id = label_counter++;
                 loop_stack.push_back(id);
                 out << "    cmp byte [rbx + r14], 0\n";
@@ -311,6 +573,46 @@ inline void emit_nasm(
                     out << "    je .S" << id << "_done\n";
                     emit_move_r14(1, right);
                     out << "    jmp .S" << id << "_sse\n";
+                } else if (is_u16 && step >= 2 && step <= 31) {
+                    out << ".S" << id << "_fast:\n";
+                    if (right) {
+                        out << "    cmp r14d, " << (memory_size - 1U - (4U * step)) << "\n";
+                        out << "    ja .S" << id << "_scalar\n";
+                        out << "    cmp byte [rbx + r14 + " << step << "], 0\n";
+                        out << "    je .S" << id << "_hit1\n";
+                        out << "    cmp byte [rbx + r14 + " << (2U * step) << "], 0\n";
+                        out << "    je .S" << id << "_hit2\n";
+                        out << "    cmp byte [rbx + r14 + " << (3U * step) << "], 0\n";
+                        out << "    je .S" << id << "_hit3\n";
+                        out << "    add r14d, " << (4U * step) << "\n";
+                        out << "    cmp byte [rbx + r14], 0\n";
+                        out << "    jne .S" << id << "_fast\n";
+                        out << "    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit1:\n    add r14d, " << step << "\n    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit2:\n    add r14d, " << (2U * step) << "\n    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit3:\n    add r14d, " << (3U * step) << "\n    jmp .S" << id << "_done\n";
+                    } else {
+                        out << "    cmp r14d, " << (3U * step) << "\n";
+                        out << "    jb .S" << id << "_scalar\n";
+                        out << "    cmp byte [rbx + r14 - " << step << "], 0\n";
+                        out << "    je .S" << id << "_hit1\n";
+                        out << "    cmp byte [rbx + r14 - " << (2U * step) << "], 0\n";
+                        out << "    je .S" << id << "_hit2\n";
+                        out << "    cmp byte [rbx + r14 - " << (3U * step) << "], 0\n";
+                        out << "    je .S" << id << "_hit3\n";
+                        out << "    sub r14d, " << (4U * step) << "\n";
+                        out << "    movzx r14d, r14w\n";
+                        out << "    cmp byte [rbx + r14], 0\n";
+                        out << "    jne .S" << id << "_fast\n";
+                        out << "    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit1:\n    sub r14d, " << step << "\n    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit2:\n    sub r14d, " << (2U * step) << "\n    jmp .S" << id << "_done\n";
+                        out << ".S" << id << "_hit3:\n    sub r14d, " << (3U * step) << "\n    jmp .S" << id << "_done\n";
+                    }
+                    out << ".S" << id << "_scalar:\n";
+                    emit_move_r14(step, right);
+                    out << "    cmp byte [rbx + r14], 0\n";
+                    out << "    jne .S" << id << "_fast\n";
                 } else {
                     out << ".S" << id << "_loop:\n";
                     emit_move_r14(step, right);

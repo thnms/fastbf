@@ -25,6 +25,10 @@
 #include "optimizer.hpp"
 #include "parser.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 constexpr std::size_t jit_function_size = static_cast<std::size_t>(64 * 1024 * 1024 * 5); // 5 MiB
 
 void on_infinite_loop(std::uint64_t cell_index) {
@@ -479,6 +483,10 @@ std::uint64_t write_bf(
 }
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
     cxxopts::Options options("fastbf", "Simple JIT Interpreter for Brainfuck");
     options.add_options()
         ("h,help", "Show help")

@@ -125,8 +125,18 @@ def run_single(
         if verify and not no_output:
             jit_out = capture_stdout(jit_cmd, stdin_data)
             aot_out = capture_stdout(aot_run_cmd, stdin_data)
-            verified = jit_out == aot_out
-            status = "OK (JIT == AOT stdout)" if verified else "MISMATCH between JIT and AOT output!"
+            expected_path = bf_file.with_name(bf_file.name + ".out")
+            if jit_out != aot_out:
+                verified = False
+                status = "MISMATCH between JIT and AOT output!"
+            elif expected_path.is_file():
+                expected = expected_path.read_bytes().replace(b"\r\n", b"\n")
+                actual = jit_out.replace(b"\r\n", b"\n")
+                verified = actual == expected
+                status = "OK (JIT == AOT == .out)" if verified else f"MISMATCH against {expected_path.name}!"
+            else:
+                verified = True
+                status = "OK (JIT == AOT stdout)"
             print(f"[VERIFY] {status}")
 
         print(format_stats("JIT", jit_times))
@@ -197,7 +207,7 @@ def main() -> int:
             print(f"Error: Brainfuck file not found: {args.bf_file}", file=sys.stderr)
             return 1
 
-    stdin_data = args.stdin_file.read_bytes() if args.stdin_file else b""
+    explicit_stdin_data = args.stdin_file.read_bytes() if args.stdin_file else None
     bin_path = str(args.fastbf_bin.resolve())
     extra_flags = ["-q"] if args.no_output else []
 
@@ -205,6 +215,11 @@ def main() -> int:
     has_mismatch = False
 
     for bf_file in bf_files:
+        if explicit_stdin_data is not None:
+            stdin_data = explicit_stdin_data
+        else:
+            auto_in = bf_file.with_name(bf_file.name + ".in")
+            stdin_data = auto_in.read_bytes() if auto_in.is_file() else b""
         res = run_single(
             bf_file=bf_file,
             bin_path=bin_path,
