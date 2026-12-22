@@ -80,4 +80,4 @@ Measured on Windows x64 (`bench.py`, stdout redirected to `DEVNULL`):
 
 ## Something
 
-Built by Antigravity after commit `ff216d03c5c83b66`.
+Made by Antigravity after commit `ff216d03c5c83b66`.
