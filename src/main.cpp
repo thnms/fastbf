@@ -64,109 +64,30 @@ static void patch_i32(std::vector<std::uint8_t>& buf, std::size_t offset, std::i
 
 bool try_emit_cached_loop(
     std::vector<std::uint8_t>& content,
-    const std::vector<Instruction>& program,
+    const Program& prog,
     LoopSpan span,
-    const std::vector<LinearLoop>& linear_loops,
     std::size_t tape_size
 ) {
+    const auto& program = prog.code;
+    const auto& linear_loops = prog.linear_loops;
     std::size_t open_idx = span.open_idx;
     std::size_t close_idx = span.close_idx;
-    // Verify loop is pure-compute and every nested loop has net pointer delta 0.
-    std::int32_t ptr = 0;
-    std::vector<std::int32_t> loop_entry_ptr;
-    std::map<std::int32_t, std::size_t> freq;
-    std::map<std::int32_t, bool> dirty;
 
+    auto maybe_plan = analyze_cached_loop(prog, open_idx, close_idx, tape_size, 4);
+    if (!maybe_plan.has_value()) {
+        return false;
+    }
+    auto& plan = *maybe_plan;
+    auto& reg_map = plan.reg_map;
+    auto& cached_list = plan.cached_list;
+    auto& dirty = plan.dirty;
+
+    std::int32_t ptr = 0;
     auto bump_ptr = [&](std::int64_t delta) {
         std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(tape_size);
         if (mod < 0) mod += static_cast<std::int64_t>(tape_size);
         ptr = static_cast<std::int32_t>(mod);
     };
-
-    auto touch = [&](std::int32_t off, bool is_write, std::size_t weight) {
-        auto norm = static_cast<std::int32_t>(blob::normalize_offset(off, tape_size));
-        freq[norm] += weight;
-        if (is_write) {
-            dirty[norm] = true;
-        }
-    };
-
-    loop_entry_ptr.push_back(0);
-    touch(0, false, 1);
-
-    for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
-        const auto& inst = program[i];
-        std::size_t weight = 1U + (loop_entry_ptr.size() * 4U);
-        switch (inst.op) {
-            case OpCode::Move: {
-                bump_ptr(inst.arg);
-                break;
-            }
-            case OpCode::MoveBack: {
-                bump_ptr(-static_cast<std::int64_t>(inst.arg));
-                break;
-            }
-            case OpCode::Add:
-            case OpCode::Set: {
-                touch(ptr, true, weight);
-                break;
-            }
-            case OpCode::LoopStart: {
-                loop_entry_ptr.push_back(ptr);
-                touch(ptr, false, weight);
-                break;
-            }
-            case OpCode::LoopEnd: {
-                if (loop_entry_ptr.empty() || ptr != loop_entry_ptr.back()) {
-                    return false;
-                }
-                touch(ptr, false, weight);
-                loop_entry_ptr.pop_back();
-                break;
-            }
-            case OpCode::MoveCell: {
-                touch(ptr, true, weight);
-                touch(ptr + static_cast<std::int32_t>(inst.arg), true, weight);
-                break;
-            }
-            case OpCode::LinearLoop: {
-                touch(ptr, true, weight);
-                for (const auto& [rel_off, factor] : linear_loops[inst.arg]) {
-                    if (factor != 0) {
-                        touch(ptr + rel_off, true, weight);
-                    }
-                }
-                break;
-            }
-            case OpCode::Print:
-            case OpCode::Input:
-            case OpCode::ScanRight:
-            case OpCode::ScanLeft:
-            case OpCode::TrapInfLoop:
-            case OpCode::PrintString: {
-                return false;
-            }
-        }
-    }
-
-    if (loop_entry_ptr.size() != 1 || ptr != loop_entry_ptr.back() || freq.empty()) {
-        return false;
-    }
-
-    // Select top up to 4 hottest offsets for r8b..r11b
-    std::vector<std::pair<std::int32_t, std::size_t>> ranked(freq.begin(), freq.end());
-    std::ranges::sort(ranked, [](const auto& a, const auto& b) {
-        return a.second > b.second;
-    });
-
-    std::map<std::int32_t, std::uint8_t> reg_map;
-    std::vector<std::pair<std::int32_t, std::uint8_t>> cached_list;
-    std::size_t num_regs = std::min<std::size_t>(4, ranked.size());
-    for (std::size_t r = 0; r < num_regs; ++r) {
-        auto reg_id = static_cast<std::uint8_t>(r);
-        reg_map[ranked[r].first] = reg_id;
-        cached_list.emplace_back(ranked[r].first, reg_id);
-    }
 
     // Outer loop entry check (skip loading/storing if loop doesn't execute)
     blob::emit_test_mem_at_offset(content, 0, tape_size);
@@ -335,18 +256,7 @@ std::uint64_t write_bf(std::vector<std::uint8_t>& content, const Program& prog, 
     // Precompute matching brackets for hot-loop register caching
     std::vector<std::uint32_t> match_bracket;
     if (!opt_size) {
-        match_bracket.assign(program.size(), 0);
-        std::vector<std::uint32_t> bstack;
-        for (std::size_t i = 0; i < program.size(); ++i) {
-            if (program[i].op == OpCode::LoopStart) {
-                bstack.push_back(static_cast<std::uint32_t>(i));
-            } else if (program[i].op == OpCode::LoopEnd && !bstack.empty()) {
-                std::uint32_t open = bstack.back();
-                bstack.pop_back();
-                match_bracket[open] = static_cast<std::uint32_t>(i);
-                match_bracket[i] = open;
-            }
-        }
+        match_bracket = compute_matching_brackets(program);
     }
 
     content.reserve(std::max<std::size_t>(4096, program.size() * (opt_size ? 4 : 8)));
@@ -426,7 +336,7 @@ std::uint64_t write_bf(std::vector<std::uint8_t>& content, const Program& prog, 
                     std::size_t close_idx = match_bracket[idx];
                     if (close_idx > idx) {
                         std::size_t saved_size = content.size();
-                        if (try_emit_cached_loop(content, program, { .open_idx = idx, .close_idx = close_idx }, linear_loops, tape_size)) {
+                        if (try_emit_cached_loop(content, prog, { .open_idx = idx, .close_idx = close_idx }, tape_size)) {
                             idx = close_idx;
                             break;
                         }
@@ -516,6 +426,7 @@ int main(int argc, char* argv[]) {
         ("c,compile", "Compile program to an executable (AOT mode)")
         ("o,output", "Output path for -c (default: a.exe on Windows, a on Linux)", cxxopts::value<std::string>())
         ("emit-asm", "Write generated NASM assembly to the specified file without assembling/linking", cxxopts::value<std::string>())
+        ("dump-ir", "Print the optimized IR to stdout and exit")
         ("k,keep-tmp", "Keep temporary files (.temp.s, .temp.o)")
         ("O,opt-level", "Optimization level: 0 (minimal), 1 (peephole + batching), 2 (full, default)", cxxopts::value<int>()->default_value("2"))
         ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime")
@@ -545,6 +456,7 @@ int main(int argc, char* argv[]) {
         ? std::optional<std::string>(parsed_args["emit-asm"].as<std::string>())
         : std::nullopt;
     bool keep_tmp = parsed_args["keep-tmp"].as<bool>();
+    bool dump_ir_flag = parsed_args["dump-ir"].as<bool>();
     bool opt_mem = parsed_args["opt-mem"].as<bool>();
     CompileOptions opts{
         .no_output = parsed_args["no-output"].as<bool>(),
@@ -574,6 +486,11 @@ int main(int argc, char* argv[]) {
     } catch (const std::runtime_error& e) {
         std::cerr << "\x1b[1;31m[fastbf] 파싱 에러:\x1b[0m " << e.what() << '\n';
         return 1;
+    }
+
+    if (dump_ir_flag) {
+        dump_ir(std::cout, prog);
+        return 0;
     }
 
     if (emit_asm_path.has_value()) {

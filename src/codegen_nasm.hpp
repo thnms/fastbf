@@ -218,93 +218,28 @@ inline void emit_nasm(std::ostream& out, const Program& prog, const CompileOptio
 
     std::vector<std::uint32_t> match_bracket;
     if (!opt_size) {
-        match_bracket.assign(program.size(), 0);
-        std::vector<std::uint32_t> bstack;
-        for (std::size_t i = 0; i < program.size(); ++i) {
-            if (program[i].op == OpCode::LoopStart) {
-                bstack.push_back(static_cast<std::uint32_t>(i));
-            } else if (program[i].op == OpCode::LoopEnd && !bstack.empty()) {
-                std::uint32_t open = bstack.back();
-                bstack.pop_back();
-                match_bracket[open] = static_cast<std::uint32_t>(i);
-                match_bracket[i] = open;
-            }
-        }
+        match_bracket = compute_matching_brackets(program);
     }
 
     auto try_emit_cached_loop_nasm = [&](std::size_t open_idx, std::size_t close_idx) -> bool {
         static constexpr const char* reg8_names[4] = { "r8b", "r9b", "r10b", "r11b" };
         static constexpr const char* reg32_names[4] = { "r8d", "r9d", "r10d", "r11d" };
 
-        std::int32_t ptr = 0;
-        std::vector<std::int32_t> loop_entry_ptr;
-        std::map<std::int32_t, std::size_t> freq;
-        std::map<std::int32_t, bool> dirty;
+        auto maybe_plan = analyze_cached_loop(prog, open_idx, close_idx, tape_size, 4);
+        if (!maybe_plan.has_value()) {
+            return false;
+        }
+        auto& plan = *maybe_plan;
+        auto& reg_map = plan.reg_map;
+        auto& cached_list = plan.cached_list;
+        auto& dirty = plan.dirty;
 
+        std::int32_t ptr = 0;
         auto bump_ptr = [&](std::int64_t delta) {
             std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(tape_size);
             if (mod < 0) mod += static_cast<std::int64_t>(tape_size);
             ptr = static_cast<std::int32_t>(mod);
         };
-
-        auto touch = [&](std::int32_t off, bool is_write, std::size_t weight) {
-            auto norm = static_cast<std::int32_t>(blob::normalize_offset(off, tape_size));
-            freq[norm] += weight;
-            if (is_write) dirty[norm] = true;
-        };
-
-        loop_entry_ptr.push_back(0);
-        touch(0, false, 1);
-
-        for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
-            const auto& inner = program[i];
-            std::size_t weight = 1U + (loop_entry_ptr.size() * 4U);
-            switch (inner.op) {
-                case OpCode::Move: bump_ptr(inner.arg); break;
-                case OpCode::MoveBack: bump_ptr(-static_cast<std::int64_t>(inner.arg)); break;
-                case OpCode::Add:
-                case OpCode::Set: touch(ptr, true, weight); break;
-                case OpCode::LoopStart: loop_entry_ptr.push_back(ptr); touch(ptr, false, weight); break;
-                case OpCode::LoopEnd:
-                    if (loop_entry_ptr.empty() || ptr != loop_entry_ptr.back()) return false;
-                    touch(ptr, false, weight);
-                    loop_entry_ptr.pop_back();
-                    break;
-                case OpCode::MoveCell:
-                    touch(ptr, true, weight);
-                    touch(ptr + static_cast<std::int32_t>(inner.arg), true, weight);
-                    break;
-                case OpCode::LinearLoop:
-                    touch(ptr, true, weight);
-                    for (const auto& [rel_off, factor] : linear_loops[inner.arg]) {
-                        if (factor != 0) touch(ptr + rel_off, true, weight);
-                    }
-                    break;
-                case OpCode::Print:
-                case OpCode::Input:
-                case OpCode::ScanRight:
-                case OpCode::ScanLeft:
-                case OpCode::TrapInfLoop:
-                case OpCode::PrintString:
-                    return false;
-            }
-        }
-
-        if (loop_entry_ptr.size() != 1 || ptr != loop_entry_ptr.back() || freq.empty()) {
-            return false;
-        }
-
-        std::vector<std::pair<std::int32_t, std::size_t>> ranked(freq.begin(), freq.end());
-        std::ranges::sort(ranked, [](const auto& a, const auto& b) { return a.second > b.second; });
-
-        std::map<std::int32_t, std::uint8_t> reg_map;
-        std::vector<std::pair<std::int32_t, std::uint8_t>> cached_list;
-        std::size_t num_regs = std::min<std::size_t>(4, ranked.size());
-        for (std::size_t r = 0; r < num_regs; ++r) {
-            auto reg_id = static_cast<std::uint8_t>(r);
-            reg_map[ranked[r].first] = reg_id;
-            cached_list.emplace_back(ranked[r].first, reg_id);
-        }
 
         std::size_t outer_id = label_counter++;
         out << "    cmp byte [rbx + r14], 0\n";
