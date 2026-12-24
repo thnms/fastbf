@@ -5,11 +5,18 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ir.hpp"
 
-inline void optimize(std::vector<Instruction>& program, const std::vector<LinearLoop>& linear_loops) {
+inline void optimize(
+    std::vector<Instruction>& program,
+    const std::vector<LinearLoop>& linear_loops,
+    bool opt_size = false,
+    std::size_t tape_size = blob::tape_size
+) {
     bool changed = true;
     while (changed) {
         changed = false;
@@ -36,13 +43,13 @@ inline void optimize(std::vector<Instruction>& program, const std::vector<Linear
             switch (cur.op) {
                 case OpCode::Move: {
                     std::int64_t next = static_cast<std::int64_t>(ptr) + static_cast<std::int64_t>(cur.arg);
-                    ptr = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
+                    ptr = static_cast<std::int32_t>(next % static_cast<std::int64_t>(tape_size));
                     break;
                 }
                 case OpCode::MoveBack: {
                     std::int64_t next = static_cast<std::int64_t>(ptr) - static_cast<std::int64_t>(cur.arg);
-                    std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
-                    if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+                    std::int64_t mod = next % static_cast<std::int64_t>(tape_size);
+                    if (mod < 0) mod += static_cast<std::int64_t>(tape_size);
                     ptr = static_cast<std::int32_t>(mod);
                     break;
                 }
@@ -69,39 +76,41 @@ inline void optimize(std::vector<Instruction>& program, const std::vector<Linear
                             changed = true;
                             continue;
                         }
-                        out.push_back({ .op = OpCode::Set, .arg = 0 });
-                        known[ptr] = 0;
-                        std::int64_t rel_pos = 0;
-                        for (const auto& [offset, factor] : ops) {
-                            std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
-                            if (move_delta > 0) {
-                                out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(move_delta) });
-                            } else if (move_delta < 0) {
-                                out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(-move_delta) });
-                            }
-                            rel_pos = offset;
+                        if (!opt_size) {
+                            out.push_back({ .op = OpCode::Set, .arg = 0 });
+                            known[ptr] = 0;
+                            std::int64_t rel_pos = 0;
+                            for (const auto& [offset, factor] : ops) {
+                                std::int64_t move_delta = static_cast<std::int64_t>(offset) - rel_pos;
+                                if (move_delta > 0) {
+                                    out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(move_delta) });
+                                } else if (move_delta < 0) {
+                                    out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(-move_delta) });
+                                }
+                                rel_pos = offset;
 
-                            auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
-                            auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
-                            if (add_val != 0) {
-                                out.push_back({ .op = OpCode::Add, .arg = add_val });
-                                if (auto tit = known.find(target_off); tit != known.end()) {
-                                    tit->second = static_cast<std::uint8_t>(tit->second + add_val);
+                                auto add_val = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
+                                auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset, tape_size));
+                                if (add_val != 0) {
+                                    out.push_back({ .op = OpCode::Add, .arg = add_val });
+                                    if (auto tit = known.find(target_off); tit != known.end()) {
+                                        tit->second = static_cast<std::uint8_t>(tit->second + add_val);
+                                    }
                                 }
                             }
+                            if (rel_pos > 0) {
+                                out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(rel_pos) });
+                            } else if (rel_pos < 0) {
+                                out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(-rel_pos) });
+                            }
+                            changed = true;
+                            continue;
                         }
-                        if (rel_pos > 0) {
-                            out.push_back({ .op = OpCode::MoveBack, .arg = static_cast<std::uint32_t>(rel_pos) });
-                        } else if (rel_pos < 0) {
-                            out.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(-rel_pos) });
-                        }
-                        changed = true;
-                        continue;
                     }
                     known[ptr] = 0;
                     for (const auto& [offset, factor] : ops) {
                         (void)factor;
-                        auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset));
+                        auto target_off = static_cast<std::int32_t>(blob::normalize_offset(ptr + offset, tape_size));
                         known.erase(target_off);
                     }
                     break;
@@ -165,6 +174,33 @@ inline void optimize(std::vector<Instruction>& program, const std::vector<Linear
                     }
                 }
 
+                if (prev.op == OpCode::Add && cur.op == OpCode::Add) {
+                    auto sum = static_cast<std::uint8_t>(static_cast<std::uint8_t>(prev.arg) + static_cast<std::uint8_t>(cur.arg));
+                    if (sum == 0) {
+                        out.pop_back();
+                    } else {
+                        prev.arg = sum;
+                    }
+                    changed = true;
+                    continue;
+                }
+
+                if ((prev.op == OpCode::Move || prev.op == OpCode::MoveBack) &&
+                    (cur.op == OpCode::Move || cur.op == OpCode::MoveBack)) {
+                    if (prev.op == cur.op) {
+                        prev.arg += cur.arg;
+                    } else if (prev.arg > cur.arg) {
+                        prev.arg -= cur.arg;
+                    } else if (prev.arg < cur.arg) {
+                        prev.op = cur.op;
+                        prev.arg = cur.arg - prev.arg;
+                    } else {
+                        out.pop_back();
+                    }
+                    changed = true;
+                    continue;
+                }
+
                 if (prev.op == OpCode::LinearLoop && cur.op == OpCode::Set && cur.arg == 0) {
                     changed = true;
                     continue;
@@ -178,20 +214,26 @@ inline void optimize(std::vector<Instruction>& program, const std::vector<Linear
     }
 }
 
-inline void partial_eval(std::vector<Instruction>& program, const std::vector<LinearLoop>& linear_loops, bool no_output) {
+inline void partial_eval(
+    std::vector<Instruction>& program,
+    const std::vector<LinearLoop>& linear_loops,
+    bool no_output,
+    bool opt_mem = false,
+    std::size_t tape_size = blob::tape_size
+) {
     constexpr std::uint64_t max_steps = 1'000'000;
-    std::vector<std::size_t> jump(program.size(), 0);
-    std::vector<std::size_t> stack;
+    std::vector<std::uint32_t> jump(program.size(), 0);
+    std::vector<std::uint32_t> stack;
     for (std::size_t i = 0; i < program.size(); ++i) {
         if (program[i].op == OpCode::LoopStart) {
-            stack.push_back(i);
+            stack.push_back(static_cast<std::uint32_t>(i));
         } else if (program[i].op == OpCode::LoopEnd) {
             if (stack.empty()) {
                 return;
             }
-            std::size_t open = stack.back();
+            std::uint32_t open = stack.back();
             stack.pop_back();
-            jump[open] = i;
+            jump[open] = static_cast<std::uint32_t>(i);
             jump[i] = open;
         }
     }
@@ -199,8 +241,64 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
         return;
     }
 
-    std::vector<std::optional<std::uint8_t>> tape(memory_size, std::uint8_t{0});
-    std::vector<bool> dirty(memory_size, false); // true if runtime tape differs from compile-time value
+    // Dense storage for default mode (fast O(1)); sparse storage for --opt-mem (minimal RAM).
+    std::vector<std::optional<std::uint8_t>> dense_tape;
+    std::vector<bool> dense_dirty;
+    std::unordered_set<std::size_t> sparse_unknown;
+    std::unordered_map<std::size_t, std::uint8_t> sparse_nonzero;
+    std::unordered_set<std::size_t> sparse_dirty;
+
+    if (!opt_mem) {
+        dense_tape.assign(tape_size, std::uint8_t{0});
+        dense_dirty.assign(tape_size, false);
+    }
+
+    auto get_cell = [&](std::size_t cell) -> std::optional<std::uint8_t> {
+        if (!opt_mem) {
+            return dense_tape[cell];
+        }
+        if (sparse_unknown.contains(cell)) {
+            return std::nullopt;
+        }
+        if (auto it = sparse_nonzero.find(cell); it != sparse_nonzero.end()) {
+            return it->second;
+        }
+        return std::uint8_t{0};
+    };
+
+    auto set_cell = [&](std::size_t cell, std::optional<std::uint8_t> val) {
+        if (!opt_mem) {
+            dense_tape[cell] = val;
+            return;
+        }
+        if (!val.has_value()) {
+            sparse_unknown.insert(cell);
+            sparse_nonzero.erase(cell);
+        } else {
+            sparse_unknown.erase(cell);
+            if (*val == 0) {
+                sparse_nonzero.erase(cell);
+            } else {
+                sparse_nonzero[cell] = *val;
+            }
+        }
+    };
+
+    auto get_dirty = [&](std::size_t cell) -> bool {
+        if (!opt_mem) {
+            return dense_dirty[cell];
+        }
+        return sparse_dirty.contains(cell);
+    };
+
+    auto clear_dirty = [&](std::size_t cell) {
+        if (!opt_mem) {
+            dense_dirty[cell] = false;
+        } else {
+            sparse_dirty.erase(cell);
+        }
+    };
+
     std::vector<std::size_t> dirty_cells;
     std::vector<Instruction> residual;
     std::size_t emitted_ptr = 0;
@@ -212,9 +310,15 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
     std::vector<std::uint8_t> pending_out;
 
     auto mark_dirty = [&](std::size_t cell) {
-        if (!dirty[cell]) {
-            dirty[cell] = true;
-            dirty_cells.push_back(cell);
+        if (!opt_mem) {
+            if (!dense_dirty[cell]) {
+                dense_dirty[cell] = true;
+                dirty_cells.push_back(cell);
+            }
+        } else {
+            if (sparse_dirty.insert(cell).second) {
+                dirty_cells.push_back(cell);
+            }
         }
     };
 
@@ -222,8 +326,8 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
         if (emitted_ptr == target) {
             return;
         }
-        std::size_t fwd = (target + memory_size - emitted_ptr) % memory_size;
-        std::size_t bwd = (emitted_ptr + memory_size - target) % memory_size;
+        std::size_t fwd = (target + tape_size - emitted_ptr) % tape_size;
+        std::size_t bwd = (emitted_ptr + tape_size - target) % tape_size;
         if (fwd <= bwd) {
             residual.push_back({ .op = OpCode::Move, .arg = static_cast<std::uint32_t>(fwd) });
         } else {
@@ -237,29 +341,27 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
             pending_out.clear();
             return;
         }
-        // Print constant bytes using a temporary slot only if we don't clobber live runtime state.
-        // Emit Set+Print at emitted_ptr and restore its previous state afterwards.
         std::size_t scratch = emitted_ptr;
-        if (!tape[scratch].has_value()) {
-            for (std::size_t i = 0; i < memory_size; ++i) {
-                if (tape[i].has_value()) {
+        if (!get_cell(scratch).has_value()) {
+            for (std::size_t i = 0; i < tape_size; ++i) {
+                if (get_cell(i).has_value()) {
                     scratch = i;
                     break;
                 }
             }
         }
         emit_move_to(scratch);
-        auto saved_val = tape[scratch];
-        bool saved_dirty = dirty[scratch];
+        auto saved_val = get_cell(scratch);
+        bool saved_dirty = get_dirty(scratch);
         for (std::uint8_t ch : pending_out) {
             residual.push_back({ .op = OpCode::Set, .arg = ch });
             residual.push_back({ .op = OpCode::Print, .arg = 1 });
         }
         pending_out.clear();
         if (saved_val.has_value()) {
-            tape[scratch] = saved_val;
-            dirty[scratch] = saved_dirty;
+            set_cell(scratch, saved_val);
             if (!saved_dirty) {
+                clear_dirty(scratch);
                 residual.push_back({ .op = OpCode::Set, .arg = *saved_val });
             } else {
                 mark_dirty(scratch);
@@ -268,19 +370,21 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
     };
 
     auto materialize_cell = [&](std::size_t cell) {
-        if (dirty[cell] && tape[cell].has_value()) {
+        auto val = get_cell(cell);
+        if (get_dirty(cell) && val.has_value()) {
             emit_move_to(cell);
-            residual.push_back({ .op = OpCode::Set, .arg = *tape[cell] });
-            dirty[cell] = false;
+            residual.push_back({ .op = OpCode::Set, .arg = *val });
+            clear_dirty(cell);
         }
     };
 
     auto materialize_all = [&] {
         for (std::size_t cell : dirty_cells) {
-            if (dirty[cell] && tape[cell].has_value()) {
+            auto val = get_cell(cell);
+            if (get_dirty(cell) && val.has_value()) {
                 emit_move_to(cell);
-                residual.push_back({ .op = OpCode::Set, .arg = *tape[cell] });
-                dirty[cell] = false;
+                residual.push_back({ .op = OpCode::Set, .arg = *val });
+                clear_dirty(cell);
             }
         }
         dirty_cells.clear();
@@ -310,8 +414,9 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
 
         switch (inst.op) {
             case OpCode::Add: {
-                if (tape[ptr].has_value()) {
-                    tape[ptr] = static_cast<std::uint8_t>(*tape[ptr] + static_cast<std::uint8_t>(inst.arg));
+                auto val = get_cell(ptr);
+                if (val.has_value()) {
+                    set_cell(ptr, static_cast<std::uint8_t>(*val + static_cast<std::uint8_t>(inst.arg)));
                     mark_dirty(ptr);
                 } else {
                     flush_pending_out();
@@ -321,27 +426,29 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                 break;
             }
             case OpCode::Set: {
-                tape[ptr] = static_cast<std::uint8_t>(inst.arg);
+                set_cell(ptr, static_cast<std::uint8_t>(inst.arg));
                 mark_dirty(ptr);
                 break;
             }
             case OpCode::Move: {
-                ptr = (ptr + inst.arg) % memory_size;
+                ptr = (ptr + inst.arg) % tape_size;
                 break;
             }
             case OpCode::MoveBack: {
-                std::size_t shift = inst.arg % memory_size;
-                ptr = (ptr + memory_size - shift) % memory_size;
+                std::size_t shift = inst.arg % tape_size;
+                ptr = (ptr + tape_size - shift) % tape_size;
                 break;
             }
             case OpCode::MoveCell: {
-                std::size_t target = (ptr + inst.arg) % memory_size;
-                if (tape[ptr].has_value() && *tape[ptr] == 0) {
+                std::size_t target = (ptr + inst.arg) % tape_size;
+                auto src_val = get_cell(ptr);
+                auto dst_val = get_cell(target);
+                if (src_val.has_value() && *src_val == 0) {
                     break;
                 }
-                if (tape[ptr].has_value() && tape[target].has_value()) {
-                    tape[target] = static_cast<std::uint8_t>(*tape[target] + *tape[ptr]);
-                    tape[ptr] = std::uint8_t{0};
+                if (src_val.has_value() && dst_val.has_value()) {
+                    set_cell(target, static_cast<std::uint8_t>(*dst_val + *src_val));
+                    set_cell(ptr, std::uint8_t{0});
                     mark_dirty(target);
                     mark_dirty(ptr);
                 } else {
@@ -350,38 +457,39 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                     materialize_cell(target);
                     emit_move_to(ptr);
                     residual.push_back(inst);
-                    tape[ptr] = std::uint8_t{0};
-                    dirty[ptr] = false;
-                    tape[target] = std::nullopt;
-                    dirty[target] = false;
+                    set_cell(ptr, std::uint8_t{0});
+                    clear_dirty(ptr);
+                    set_cell(target, std::nullopt);
+                    clear_dirty(target);
                 }
                 break;
             }
             case OpCode::LinearLoop: {
                 const auto& ops = linear_loops[inst.arg];
-                if (tape[ptr].has_value() && *tape[ptr] == 0) {
+                auto src_val = get_cell(ptr);
+                if (src_val.has_value() && *src_val == 0) {
                     break;
                 }
-                bool all_known = tape[ptr].has_value();
+                bool all_known = src_val.has_value();
                 if (all_known) {
                     for (const auto& [offset, factor] : ops) {
                         if (factor == 0) continue;
-                        std::size_t target = (ptr + blob::normalize_offset(offset)) % memory_size;
-                        if (!tape[target].has_value()) {
+                        std::size_t target = (ptr + blob::normalize_offset(offset, tape_size)) % tape_size;
+                        if (!get_cell(target).has_value()) {
                             all_known = false;
                             break;
                         }
                     }
                 }
                 if (all_known) {
-                    std::uint8_t src = *tape[ptr];
-                    tape[ptr] = std::uint8_t{0};
+                    std::uint8_t src = *src_val;
+                    set_cell(ptr, std::uint8_t{0});
                     mark_dirty(ptr);
                     for (const auto& [offset, factor] : ops) {
                         if (factor == 0) continue;
-                        std::size_t target = (ptr + blob::normalize_offset(offset)) % memory_size;
+                        std::size_t target = (ptr + blob::normalize_offset(offset, tape_size)) % tape_size;
                         auto delta = static_cast<std::uint8_t>(static_cast<std::int32_t>(src) * static_cast<std::int32_t>(factor));
-                        tape[target] = static_cast<std::uint8_t>(*tape[target] + delta);
+                        set_cell(target, static_cast<std::uint8_t>(*get_cell(target) + delta));
                         mark_dirty(target);
                     }
                 } else {
@@ -389,18 +497,18 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                     materialize_cell(ptr);
                     for (const auto& [offset, factor] : ops) {
                         if (factor == 0) continue;
-                        std::size_t target = (ptr + blob::normalize_offset(offset)) % memory_size;
+                        std::size_t target = (ptr + blob::normalize_offset(offset, tape_size)) % tape_size;
                         materialize_cell(target);
                     }
                     emit_move_to(ptr);
                     residual.push_back(inst);
-                    tape[ptr] = std::uint8_t{0};
-                    dirty[ptr] = false;
+                    set_cell(ptr, std::uint8_t{0});
+                    clear_dirty(ptr);
                     for (const auto& [offset, factor] : ops) {
                         if (factor == 0) continue;
-                        std::size_t target = (ptr + blob::normalize_offset(offset)) % memory_size;
-                        tape[target] = std::nullopt;
-                        dirty[target] = false;
+                        std::size_t target = (ptr + blob::normalize_offset(offset, tape_size)) % tape_size;
+                        set_cell(target, std::nullopt);
+                        clear_dirty(target);
                     }
                 }
                 break;
@@ -408,28 +516,30 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
             case OpCode::ScanRight:
             case OpCode::ScanLeft: {
                 bool right = (inst.op == OpCode::ScanRight);
-                std::size_t step = inst.arg % memory_size;
+                std::size_t step = inst.arg % tape_size;
                 while (true) {
-                    if (!tape[ptr].has_value()) {
+                    auto cur_val = get_cell(ptr);
+                    if (!cur_val.has_value()) {
                         (void)splice_rest(pc);
                         return;
                     }
-                    if (*tape[ptr] == 0) {
+                    if (*cur_val == 0) {
                         break;
                     }
                     if (++steps >= max_steps) {
                         return;
                     }
-                    ptr = right ? (ptr + step) % memory_size : (ptr + memory_size - step) % memory_size;
+                    ptr = right ? (ptr + step) % tape_size : (ptr + tape_size - step) % tape_size;
                 }
                 break;
             }
             case OpCode::LoopStart: {
-                if (!tape[ptr].has_value()) {
+                auto cur_val = get_cell(ptr);
+                if (!cur_val.has_value()) {
                     (void)splice_rest(pc);
                     return;
                 }
-                if (*tape[ptr] == 0) {
+                if (*cur_val == 0) {
                     pc = jump[pc];
                 } else {
                     loop_depth++;
@@ -437,10 +547,11 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                 break;
             }
             case OpCode::LoopEnd: {
-                if (!tape[ptr].has_value()) {
+                auto cur_val = get_cell(ptr);
+                if (!cur_val.has_value()) {
                     return;
                 }
-                if (*tape[ptr] != 0) {
+                if (*cur_val != 0) {
                     pc = jump[pc];
                 } else if (loop_depth > 0) {
                     loop_depth--;
@@ -451,8 +562,9 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                 if (no_output) {
                     break;
                 }
-                if (tape[ptr].has_value()) {
-                    pending_out.push_back(*tape[ptr]);
+                auto cur_val = get_cell(ptr);
+                if (cur_val.has_value()) {
+                    pending_out.push_back(*cur_val);
                 } else {
                     flush_pending_out();
                     emit_move_to(ptr);
@@ -467,8 +579,8 @@ inline void partial_eval(std::vector<Instruction>& program, const std::vector<Li
                 flush_pending_out();
                 emit_move_to(ptr);
                 residual.push_back(inst);
-                tape[ptr] = std::nullopt;
-                dirty[ptr] = false;
+                set_cell(ptr, std::nullopt);
+                clear_dirty(ptr);
                 break;
             }
             case OpCode::TrapInfLoop:

@@ -217,7 +217,7 @@ class JitFunction {
         uintptr_t aligned_addr = addr & ~(pagesize - 1);
         size_t aligned_size = size + (addr - aligned_addr);
 
-        if (mprotect(content, aligned_size, p) < 0) {
+        if (mprotect(reinterpret_cast<void*>(aligned_addr), aligned_size, p) < 0) {
             throw std::runtime_error("Unknown error when setting protection of JIT function");
         }
         #endif

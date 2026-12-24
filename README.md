@@ -61,6 +61,8 @@ fastbf --trap-inf program.b
 | `--emit-asm <path>` | Write generated NASM assembly to `<path>` |
 | `--avx2` | Use AVX2 32-byte scan loops in AOT (`-c` / `--emit-asm`) output |
 | `--trap-inf` | Abort with a message when entering a statically guaranteed infinite loop |
+| `--opt-mem` | Optimize memory usage (30000-byte tape, sparse partial evaluation, tight/heap buffers) |
+| `--opt-size` | Optimize generated binary/code size (scalar scans, no cached loops, deduplicated `.rodata` strings, shared `.print_str` helper, strip & `--gc-sections`) |
 | `-q, --no-output` | Ignore `.` output (still executes `,` input) |
 | `-k, --keep-tmp` | Keep `.temp.s` and `.temp.o` in `-c` mode |
 

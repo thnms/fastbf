@@ -7,6 +7,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -18,10 +19,12 @@ inline void emit_nasm(
     const std::vector<LinearLoop>& linear_loops,
     const std::vector<std::string>& const_strings,
     bool no_output,
-    bool use_avx2 = false
+    bool use_avx2 = false,
+    bool opt_size = false,
+    std::size_t tape_size = blob::tape_size
 ) {
     constexpr bool is_win = (current_os == OSType::WindowsNT);
-    constexpr bool is_u16 = (memory_size == 65536);
+    const bool is_u16 = (tape_size == 65536);
 
     bool uses_print_string = false;
     bool uses_trap_inf = false;
@@ -34,14 +37,33 @@ inline void emit_nasm(
         }
     }
 
+    // Deduplicate identical strings in .rodata when opt_size is enabled.
+    std::vector<std::size_t> str_canonical(const_strings.size(), 0);
+    std::vector<bool> str_is_canon(const_strings.size(), true);
+    if (uses_print_string) {
+        if (opt_size) {
+            std::unordered_map<std::string, std::size_t> seen;
+            for (std::size_t i = 0; i < const_strings.size(); ++i) {
+                auto [it, inserted] = seen.emplace(const_strings[i], i);
+                str_canonical[i] = it->second;
+                str_is_canon[i] = inserted;
+            }
+        } else {
+            for (std::size_t i = 0; i < const_strings.size(); ++i) {
+                str_canonical[i] = i;
+            }
+        }
+    }
+
     out << "BITS 64\n";
     out << "section .bss\n";
-    out << "    tape: resb " << memory_size << "\n\n";
+    out << "    tape: resb " << tape_size << "\n\n";
 
     if (uses_print_string || uses_trap_inf) {
         out << "section .rodata\n";
         if (uses_print_string) {
             for (std::size_t i = 0; i < const_strings.size(); ++i) {
+                if (!str_is_canon[i]) continue;
                 const auto& str = const_strings[i];
                 out << "    str_" << i << ": db ";
                 if (str.empty()) {
@@ -92,37 +114,56 @@ inline void emit_nasm(
 
     auto emit_wrap_edx = [&](std::uint32_t pos_offset) {
         out << "    lea edx, [r14 + " << pos_offset << "]\n";
-        if constexpr (is_u16) {
+        if (is_u16) {
             out << "    movzx edx, dx\n";
         } else {
-            out << "    lea eax, [rdx - " << memory_size << "]\n";
-            out << "    cmp edx, " << memory_size << "\n";
+            out << "    lea eax, [rdx - " << tape_size << "]\n";
+            out << "    cmp edx, " << tape_size << "\n";
             out << "    cmovae edx, eax\n";
         }
     };
 
     auto emit_move_r14 = [&](std::uint32_t amount, bool forward) {
-        amount %= memory_size;
+        amount %= static_cast<std::uint32_t>(tape_size);
         if (amount == 0) {
             return;
         }
         if (forward) {
             out << "    add r14d, " << amount << "\n";
-            if constexpr (is_u16) {
+            if (is_u16) {
                 out << "    movzx r14d, r14w\n";
             } else {
-                out << "    lea rdx, [r14 - " << memory_size << "]\n";
-                out << "    cmp r14d, " << memory_size << "\n";
+                out << "    lea edx, [r14 - " << tape_size << "]\n";
+                out << "    cmp r14d, " << tape_size << "\n";
                 out << "    cmovae r14d, edx\n";
             }
         } else {
             out << "    sub r14d, " << amount << "\n";
-            if constexpr (is_u16) {
+            if (is_u16) {
                 out << "    movzx r14d, r14w\n";
             } else {
-                out << "    lea edx, [r14 + " << memory_size << "]\n";
+                out << "    lea edx, [r14 + " << tape_size << "]\n";
                 out << "    cmovc r14d, edx\n";
             }
+        }
+    };
+
+    auto emit_scale_cl_eax = [&](std::int8_t factor, bool& is_negated) {
+        std::int32_t sf = static_cast<std::int32_t>(factor);
+        std::int32_t af = (sf < 0) ? -sf : sf;
+        int shift = blob::pow2_shift(af);
+        if (shift >= 1) {
+            out << "    movzx eax, cl\n";
+            if (shift == 1) {
+                out << "    add eax, eax\n";
+            } else {
+                out << "    shl eax, " << shift << "\n";
+            }
+            is_negated = (sf < 0);
+        } else {
+            out << "    movzx eax, cl\n";
+            out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
+            is_negated = false;
         }
     };
 
@@ -141,7 +182,7 @@ inline void emit_nasm(
         std::uint32_t cached_edx = 0;
 
         for (const auto& [off, op] : pending) {
-            std::uint32_t pos_off = blob::normalize_offset(off);
+            std::uint32_t pos_off = blob::normalize_offset(off, tape_size);
             const char* addr = "[rbx + r14]";
             if (pos_off != 0) {
                 if (!has_cached_edx || cached_edx != pos_off) {
@@ -168,25 +209,26 @@ inline void emit_nasm(
         pending.clear();
 
         if (ptr_off > 0) {
-            if (std::cmp_less_equal(ptr_off, memory_size / 2)) {
+            if (std::cmp_less_equal(ptr_off, tape_size / 2)) {
                 emit_move_r14(static_cast<std::uint32_t>(ptr_off), true);
             } else {
-                emit_move_r14(static_cast<std::uint32_t>(memory_size - ptr_off), false);
+                emit_move_r14(static_cast<std::uint32_t>(tape_size - ptr_off), false);
             }
         }
         ptr_off = 0;
     };
 
-    std::vector<std::size_t> match_bracket(program.size(), 0);
-    {
-        std::vector<std::size_t> bstack;
+    std::vector<std::uint32_t> match_bracket;
+    if (!opt_size) {
+        match_bracket.assign(program.size(), 0);
+        std::vector<std::uint32_t> bstack;
         for (std::size_t i = 0; i < program.size(); ++i) {
             if (program[i].op == OpCode::LoopStart) {
-                bstack.push_back(i);
+                bstack.push_back(static_cast<std::uint32_t>(i));
             } else if (program[i].op == OpCode::LoopEnd && !bstack.empty()) {
-                std::size_t open = bstack.back();
+                std::uint32_t open = bstack.back();
                 bstack.pop_back();
-                match_bracket[open] = i;
+                match_bracket[open] = static_cast<std::uint32_t>(i);
                 match_bracket[i] = open;
             }
         }
@@ -202,13 +244,13 @@ inline void emit_nasm(
         std::map<std::int32_t, bool> dirty;
 
         auto bump_ptr = [&](std::int64_t delta) {
-            std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(memory_size);
-            if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+            std::int64_t mod = (static_cast<std::int64_t>(ptr) + delta) % static_cast<std::int64_t>(tape_size);
+            if (mod < 0) mod += static_cast<std::int64_t>(tape_size);
             ptr = static_cast<std::int32_t>(mod);
         };
 
         auto touch = [&](std::int32_t off, bool is_write, std::size_t weight) {
-            auto norm = static_cast<std::int32_t>(blob::normalize_offset(off));
+            auto norm = static_cast<std::int32_t>(blob::normalize_offset(off, tape_size));
             freq[norm] += weight;
             if (is_write) dirty[norm] = true;
         };
@@ -282,10 +324,20 @@ inline void emit_nasm(
         out << ".L" << outer_id << "_start:\n";
         ptr = 0;
         std::vector<std::size_t> inner_ids;
+        bool has_cached_edx = false;
+        std::uint32_t cached_edx = 0;
+
+        auto ensure_edx = [&](std::uint32_t off) {
+            if (!has_cached_edx || cached_edx != off) {
+                emit_wrap_edx(off);
+                cached_edx = off;
+                has_cached_edx = true;
+            }
+        };
 
         for (std::size_t i = open_idx + 1; i < close_idx; ++i) {
             const auto& inner = program[i];
-            auto cur_off = static_cast<std::int32_t>(blob::normalize_offset(ptr));
+            auto cur_off = static_cast<std::int32_t>(blob::normalize_offset(ptr, tape_size));
             switch (inner.op) {
                 case OpCode::Move: bump_ptr(inner.arg); break;
                 case OpCode::MoveBack: bump_ptr(-static_cast<std::int64_t>(inner.arg)); break;
@@ -300,7 +352,7 @@ inline void emit_nasm(
                     } else {
                         const char* addr = "[rbx + r14]";
                         if (cur_off != 0) {
-                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            ensure_edx(static_cast<std::uint32_t>(cur_off));
                             addr = "[rbx + rdx]";
                         }
                         if (sval == 1) out << "    inc byte " << addr << "\n";
@@ -317,7 +369,7 @@ inline void emit_nasm(
                     } else {
                         const char* addr = "[rbx + r14]";
                         if (cur_off != 0) {
-                            emit_wrap_edx(static_cast<std::uint32_t>(cur_off));
+                            ensure_edx(static_cast<std::uint32_t>(cur_off));
                             addr = "[rbx + rdx]";
                         }
                         out << "    mov byte " << addr << ", " << static_cast<unsigned int>(uval) << "\n";
@@ -325,6 +377,7 @@ inline void emit_nasm(
                     break;
                 }
                 case OpCode::LoopStart: {
+                    has_cached_edx = false;
                     std::size_t lid = label_counter++;
                     inner_ids.push_back(lid);
                     if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
@@ -341,6 +394,7 @@ inline void emit_nasm(
                     break;
                 }
                 case OpCode::LoopEnd: {
+                    has_cached_edx = false;
                     std::size_t lid = inner_ids.back();
                     inner_ids.pop_back();
                     if (auto it = reg_map.find(cur_off); it != reg_map.end()) {
@@ -358,6 +412,7 @@ inline void emit_nasm(
                 }
                 case OpCode::MoveCell:
                 case OpCode::LinearLoop: {
+                    has_cached_edx = false;
                     if (auto src_it = reg_map.find(cur_off); src_it != reg_map.end()) {
                         out << "    mov cl, " << reg8_names[src_it->second] << "\n";
                         out << "    xor " << reg32_names[src_it->second] << ", " << reg32_names[src_it->second] << "\n";
@@ -377,9 +432,9 @@ inline void emit_nasm(
                             if (factor == 1) out << "    add " << dname << ", cl\n";
                             else if (factor == -1) out << "    sub " << dname << ", cl\n";
                             else {
-                                out << "    movzx eax, cl\n";
-                                out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
-                                out << "    add " << dname << ", al\n";
+                                bool is_neg = false;
+                                emit_scale_cl_eax(factor, is_neg);
+                                out << (is_neg ? "    sub " : "    add ") << dname << ", al\n";
                             }
                         } else {
                             const char* addr = "[rbx + r14]";
@@ -390,18 +445,18 @@ inline void emit_nasm(
                             if (factor == 1) out << "    add byte " << addr << ", cl\n";
                             else if (factor == -1) out << "    sub byte " << addr << ", cl\n";
                             else {
-                                out << "    movzx eax, cl\n";
-                                out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
-                                out << "    add byte " << addr << ", al\n";
+                                bool is_neg = false;
+                                emit_scale_cl_eax(factor, is_neg);
+                                out << (is_neg ? "    sub byte " : "    add byte ") << addr << ", al\n";
                             }
                         }
                     };
 
                     if (inner.op == OpCode::MoveCell) {
-                        emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + static_cast<std::int32_t>(inner.arg))), 1);
+                        emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + static_cast<std::int32_t>(inner.arg), tape_size)), 1);
                     } else {
                         for (const auto& [rel_off, factor] : linear_loops[inner.arg]) {
-                            emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + rel_off)), factor);
+                            emit_target(static_cast<std::int32_t>(blob::normalize_offset(cur_off + rel_off, tape_size)), factor);
                         }
                     }
                     break;
@@ -446,13 +501,13 @@ inline void emit_nasm(
             }
             case OpCode::Move: {
                 std::int64_t next = static_cast<std::int64_t>(ptr_off) + static_cast<std::int64_t>(inst.arg);
-                ptr_off = static_cast<std::int32_t>(next % static_cast<std::int64_t>(memory_size));
+                ptr_off = static_cast<std::int32_t>(next % static_cast<std::int64_t>(tape_size));
                 break;
             }
             case OpCode::MoveBack: {
                 std::int64_t next = static_cast<std::int64_t>(ptr_off) - static_cast<std::int64_t>(inst.arg);
-                std::int64_t mod = next % static_cast<std::int64_t>(memory_size);
-                if (mod < 0) mod += static_cast<std::int64_t>(memory_size);
+                std::int64_t mod = next % static_cast<std::int64_t>(tape_size);
+                if (mod < 0) mod += static_cast<std::int64_t>(tape_size);
                 ptr_off = static_cast<std::int32_t>(mod);
                 break;
             }
@@ -477,10 +532,12 @@ inline void emit_nasm(
             }
             case OpCode::LoopStart: {
                 flush_pending();
-                std::size_t close_idx = match_bracket[idx];
-                if (close_idx > idx && try_emit_cached_loop_nasm(idx, close_idx)) {
-                    idx = close_idx;
-                    break;
+                if (!opt_size) {
+                    std::size_t close_idx = match_bracket[idx];
+                    if (close_idx > idx && try_emit_cached_loop_nasm(idx, close_idx)) {
+                        idx = close_idx;
+                        break;
+                    }
                 }
                 std::size_t id = label_counter++;
                 loop_stack.push_back(id);
@@ -503,7 +560,7 @@ inline void emit_nasm(
             }
             case OpCode::MoveCell: {
                 flush_pending();
-                std::uint32_t pos_off = inst.arg % memory_size;
+                std::uint32_t pos_off = static_cast<std::uint32_t>(inst.arg % tape_size);
                 if (pos_off != 0) {
                     out << "    mov cl, byte [rbx + r14]\n";
                     out << "    mov byte [rbx + r14], 0\n";
@@ -518,7 +575,7 @@ inline void emit_nasm(
                 out << "    mov byte [rbx + r14], 0\n";
                 for (const auto& [offset, factor] : linear_loops[inst.arg]) {
                     if (offset == 0 || factor == 0) continue;
-                    std::uint32_t pos_off = blob::normalize_offset(offset);
+                    std::uint32_t pos_off = blob::normalize_offset(offset, tape_size);
                     if (pos_off == 0) continue;
                     emit_wrap_edx(pos_off);
                     if (factor == 1) {
@@ -526,9 +583,9 @@ inline void emit_nasm(
                     } else if (factor == -1) {
                         out << "    sub byte [rbx + rdx], cl\n";
                     } else {
-                        out << "    movzx eax, cl\n";
-                        out << "    imul eax, eax, " << static_cast<int>(factor) << "\n";
-                        out << "    add byte [rbx + rdx], al\n";
+                        bool is_neg = false;
+                        emit_scale_cl_eax(factor, is_neg);
+                        out << (is_neg ? "    sub byte [rbx + rdx], al\n" : "    add byte [rbx + rdx], al\n");
                     }
                 }
                 break;
@@ -541,11 +598,11 @@ inline void emit_nasm(
                 auto step = static_cast<std::uint32_t>(inst.arg);
                 out << "    cmp byte [rbx + r14], 0\n";
                 out << "    je .S" << id << "_done\n";
-                if (is_u16 && step == 1 && use_avx2) {
+                if (!opt_size && is_u16 && step == 1 && use_avx2) {
                     out << "    vpxor ymm0, ymm0, ymm0\n";
                     out << ".S" << id << "_avx:\n";
                     if (right) {
-                        out << "    cmp r14d, " << (memory_size - 32) << "\n";
+                        out << "    cmp r14d, " << (tape_size - 32) << "\n";
                         out << "    ja .S" << id << "_scalar\n";
                         out << "    vmovdqu ymm1, [rbx + r14]\n";
                         out << "    vpcmpeqb ymm1, ymm1, ymm0\n";
@@ -583,11 +640,11 @@ inline void emit_nasm(
                     out << "    jmp .S" << id << "_avx\n";
                     out << ".S" << id << "_done_vu:\n";
                     out << "    vzeroupper\n";
-                } else if (is_u16 && step == 1) {
+                } else if (!opt_size && is_u16 && step == 1) {
                     out << "    pxor xmm0, xmm0\n";
                     out << ".S" << id << "_sse:\n";
                     if (right) {
-                        out << "    cmp r14d, " << (memory_size - 16) << "\n";
+                        out << "    cmp r14d, " << (tape_size - 16) << "\n";
                         out << "    ja .S" << id << "_scalar\n";
                         out << "    movdqu xmm1, [rbx + r14]\n";
                         out << "    pcmpeqb xmm1, xmm0\n";
@@ -621,10 +678,10 @@ inline void emit_nasm(
                     out << "    je .S" << id << "_done\n";
                     emit_move_r14(1, right);
                     out << "    jmp .S" << id << "_sse\n";
-                } else if (is_u16 && step >= 2 && step <= 31) {
+                } else if (!opt_size && is_u16 && step >= 2 && step <= 31) {
                     out << ".S" << id << "_fast:\n";
                     if (right) {
-                        out << "    cmp r14d, " << (memory_size - 1U - (4U * step)) << "\n";
+                        out << "    cmp r14d, " << (tape_size - 1U - (4U * step)) << "\n";
                         out << "    ja .S" << id << "_scalar\n";
                         out << "    cmp byte [rbx + r14 + " << step << "], 0\n";
                         out << "    je .S" << id << "_hit1\n";
@@ -679,17 +736,28 @@ inline void emit_nasm(
             case OpCode::PrintString: {
                 flush_pending();
                 if (!no_output) {
+                    std::size_t canon_idx = str_canonical[inst.arg];
                     std::size_t len = const_strings[inst.arg].size();
-                    if constexpr (is_win) {
+                    if (opt_size) {
+                        if constexpr (is_win) {
+                            out << "    lea rcx, [rel str_" << canon_idx << "]\n";
+                            out << "    mov r8d, " << len << "\n";
+                            out << "    call .print_str\n";
+                        } else {
+                            out << "    lea rdi, [rel str_" << canon_idx << "]\n";
+                            out << "    mov edx, " << len << "\n";
+                            out << "    call .print_str\n";
+                        }
+                    } else if constexpr (is_win) {
                         out << "    mov ecx, 1\n";
                         out << "    call __acrt_iob_func\n";
                         out << "    mov r9, rax\n";
-                        out << "    lea rcx, [rel str_" << inst.arg << "]\n";
+                        out << "    lea rcx, [rel str_" << canon_idx << "]\n";
                         out << "    mov edx, 1\n";
                         out << "    mov r8d, " << len << "\n";
                         out << "    call fwrite\n";
                     } else {
-                        out << "    lea rdi, [rel str_" << inst.arg << "]\n";
+                        out << "    lea rdi, [rel str_" << canon_idx << "]\n";
                         out << "    mov esi, 1\n";
                         out << "    mov edx, " << len << "\n";
                         out << "    mov rcx, [rel stdout wrt ..got]\n";
@@ -711,6 +779,31 @@ inline void emit_nasm(
     out << "    pop r12\n";
     out << "    pop rbx\n";
     out << "    ret\n";
+
+    if (opt_size && uses_print_string) {
+        out << "\n.print_str:\n";
+        if constexpr (is_win) {
+            out << "    push rcx\n";
+            out << "    push r8\n";
+            out << "    sub rsp, 40\n";
+            out << "    mov ecx, 1\n";
+            out << "    call __acrt_iob_func\n";
+            out << "    mov r9, rax\n";
+            out << "    add rsp, 40\n";
+            out << "    pop r8\n";
+            out << "    pop rcx\n";
+            out << "    mov edx, 1\n";
+            out << "    sub rsp, 40\n";
+            out << "    call fwrite\n";
+            out << "    add rsp, 40\n";
+            out << "    ret\n";
+        } else {
+            out << "    mov esi, 1\n";
+            out << "    mov rcx, [rel stdout wrt ..got]\n";
+            out << "    mov rcx, [rcx]\n";
+            out << "    jmp fwrite wrt ..plt\n";
+        }
+    }
 
     if (uses_trap_inf) {
         out << "\n.trap_inf:\n";
