@@ -322,15 +322,13 @@ bool try_emit_cached_loop(
     return true;
 }
 
-std::uint64_t write_bf(
-    std::vector<std::uint8_t>& content,
-    std::vector<Instruction>& program,
-    const std::vector<LinearLoop>& linear_loops,
-    const std::vector<std::string>& const_strings,
-    bool no_output = false,
-    bool opt_size = false,
-    std::size_t tape_size = blob::tape_size
-) {
+std::uint64_t write_bf(std::vector<std::uint8_t>& content, const Program& prog, const CompileOptions& opts) {
+    const auto& program = prog.code;
+    const auto& linear_loops = prog.linear_loops;
+    const auto& const_strings = prog.const_strings;
+    bool no_output = opts.no_output;
+    bool opt_size = opts.opt_size;
+    std::size_t tape_size = opts.tape_size;
     std::vector<std::size_t> loop_stack;
     bool use_avx2 = !opt_size && blob::cpu_supports_avx2();
 
@@ -519,6 +517,7 @@ int main(int argc, char* argv[]) {
         ("o,output", "Output path for -c (default: a.exe on Windows, a on Linux)", cxxopts::value<std::string>())
         ("emit-asm", "Write generated NASM assembly to the specified file without assembling/linking", cxxopts::value<std::string>())
         ("k,keep-tmp", "Keep temporary files (.temp.s, .temp.o)")
+        ("O,opt-level", "Optimization level: 0 (minimal), 1 (peephole + batching), 2 (full, default)", cxxopts::value<int>()->default_value("2"))
         ("trap-inf", "Detect guaranteed infinite loops and abort with a message at runtime")
         ("avx2", "Use AVX2 32-byte scan loops in AOT (-c / --emit-asm) output (requires AVX2 CPU)")
         ("opt-mem", "Optimize memory usage (30000-byte tape, sparse partial evaluation, tight/heap buffers)")
@@ -546,12 +545,20 @@ int main(int argc, char* argv[]) {
         ? std::optional<std::string>(parsed_args["emit-asm"].as<std::string>())
         : std::nullopt;
     bool keep_tmp = parsed_args["keep-tmp"].as<bool>();
-    bool no_output = parsed_args["no-output"].as<bool>();
-    bool trap_inf = parsed_args["trap-inf"].as<bool>();
-    bool aot_avx2 = parsed_args["avx2"].as<bool>();
     bool opt_mem = parsed_args["opt-mem"].as<bool>();
-    bool opt_size = parsed_args["opt-size"].as<bool>();
-    std::size_t tape_size = opt_mem ? 30000U : blob::tape_size;
+    CompileOptions opts{
+        .no_output = parsed_args["no-output"].as<bool>(),
+        .trap_inf = parsed_args["trap-inf"].as<bool>(),
+        .use_avx2 = parsed_args["avx2"].as<bool>(),
+        .opt_level = parsed_args["opt-level"].as<int>(),
+        .opt_mem = opt_mem,
+        .opt_size = parsed_args["opt-size"].as<bool>(),
+        .tape_size = opt_mem ? 30000U : blob::tape_size,
+    };
+    if (opts.opt_level < 0 || opts.opt_level > 2) {
+        std::cerr << "\x1b[1;31m[fastbf] 오류:\x1b[0m -O / --opt-level은 0, 1, 2 중 하나여야 합니다.\n";
+        return 1;
+    }
 
     std::filesystem::path src_path(parsed_args["file"].as<std::string>());
     std::ifstream file(src_path, std::ios::binary);
@@ -560,19 +567,10 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    std::vector<Instruction> program{};
-    std::vector<LinearLoop> linear_loops{};
-    std::vector<std::string> const_strings{};
+    Program prog{};
     try {
-        parse(file, program, linear_loops, trap_inf);
-        optimize(program, linear_loops, opt_size, tape_size);
-        partial_eval(program, linear_loops, no_output, opt_mem, tape_size);
-        batch_const_outputs(program, const_strings, no_output);
-        if (opt_mem) {
-            program.shrink_to_fit();
-            linear_loops.shrink_to_fit();
-            const_strings.shrink_to_fit();
-        }
+        parse(file, prog, opts);
+        run_optimizations(prog, opts);
     } catch (const std::runtime_error& e) {
         std::cerr << "\x1b[1;31m[fastbf] 파싱 에러:\x1b[0m " << e.what() << '\n';
         return 1;
@@ -585,7 +583,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         try {
-            emit_nasm(out, program, linear_loops, const_strings, no_output, aot_avx2, opt_size, tape_size);
+            emit_nasm(out, prog, opts);
         } catch (const std::runtime_error& e) {
             std::cerr << "\x1b[1;31m[fastbf] 코드 생성 에러:\x1b[0m " << e.what() << '\n';
             return 1;
@@ -609,7 +607,7 @@ int main(int argc, char* argv[]) {
         }
 
         try {
-            emit_nasm(out, program, linear_loops, const_strings, no_output, aot_avx2, opt_size, tape_size);
+            emit_nasm(out, prog, opts);
         } catch (const std::runtime_error& e) {
             out.close();
             cleanup_tmp();
@@ -627,7 +625,7 @@ int main(int argc, char* argv[]) {
 
         std::string quoted_out = "\"" + compile_output_name + "\"";
         std::string size_flags;
-        if (opt_size) {
+        if (opts.opt_size) {
             if constexpr (current_os == OSType::WindowsNT) {
                 size_flags = " -s -Wl,--gc-sections";
             } else {
@@ -647,17 +645,17 @@ int main(int argc, char* argv[]) {
     } else {
         std::vector<std::uint8_t> code_buf;
         try {
-            (void)write_bf(code_buf, program, linear_loops, const_strings, no_output, opt_size, tape_size);
+            (void)write_bf(code_buf, prog, opts);
         } catch (const std::runtime_error& e) {
             std::cerr << "\x1b[1;31m[fastbf] 코드 생성 에러:\x1b[0m " << e.what() << '\n';
             return 1;
         }
 
         // Release IR memory before executing JIT code; const_strings stays alive for PrintString pointers.
-        program.clear();
-        program.shrink_to_fit();
-        linear_loops.clear();
-        linear_loops.shrink_to_fit();
+        prog.code.clear();
+        prog.code.shrink_to_fit();
+        prog.linear_loops.clear();
+        prog.linear_loops.shrink_to_fit();
 
         std::size_t page_size = get_page_size();
         std::size_t alloc_size = std::max(page_size, ((code_buf.size() + page_size - 1) / page_size) * page_size);
@@ -667,7 +665,7 @@ int main(int argc, char* argv[]) {
         code_buf.shrink_to_fit();
         jfn.end();
 
-        std::vector<std::uint8_t> tape(tape_size, 0);
+        std::vector<std::uint8_t> tape(opts.tape_size, 0);
         auto putchar_addr = reinterpret_cast<std::int64_t>(&putchar); // NOLINT
         jfn.call(tape.data(), putchar_addr, reinterpret_cast<std::int64_t>(&getchar)); // NOLINT
     }

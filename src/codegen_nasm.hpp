@@ -13,16 +13,14 @@
 
 #include "ir.hpp"
 
-inline void emit_nasm(
-    std::ostream& out,
-    const std::vector<Instruction>& program,
-    const std::vector<LinearLoop>& linear_loops,
-    const std::vector<std::string>& const_strings,
-    bool no_output,
-    bool use_avx2 = false,
-    bool opt_size = false,
-    std::size_t tape_size = blob::tape_size
-) {
+inline void emit_nasm(std::ostream& out, const Program& prog, const CompileOptions& opts) {
+    const auto& program = prog.code;
+    const auto& linear_loops = prog.linear_loops;
+    const auto& const_strings = prog.const_strings;
+    bool no_output = opts.no_output;
+    bool use_avx2 = opts.use_avx2;
+    bool opt_size = opts.opt_size;
+    std::size_t tape_size = opts.tape_size;
     constexpr bool is_win = (current_os == OSType::WindowsNT);
     const bool is_u16 = (tape_size == 65536);
 

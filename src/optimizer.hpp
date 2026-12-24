@@ -11,12 +11,11 @@
 
 #include "ir.hpp"
 
-inline void optimize(
-    std::vector<Instruction>& program,
-    const std::vector<LinearLoop>& linear_loops,
-    bool opt_size = false,
-    std::size_t tape_size = blob::tape_size
-) {
+inline void optimize(Program& prog, const CompileOptions& opts) {
+    auto& program = prog.code;
+    const auto& linear_loops = prog.linear_loops;
+    bool opt_size = opts.opt_size;
+    std::size_t tape_size = opts.tape_size;
     bool changed = true;
     while (changed) {
         changed = false;
@@ -214,13 +213,12 @@ inline void optimize(
     }
 }
 
-inline void partial_eval(
-    std::vector<Instruction>& program,
-    const std::vector<LinearLoop>& linear_loops,
-    bool no_output,
-    bool opt_mem = false,
-    std::size_t tape_size = blob::tape_size
-) {
+inline void partial_eval(Program& prog, const CompileOptions& opts) {
+    auto& program = prog.code;
+    const auto& linear_loops = prog.linear_loops;
+    bool no_output = opts.no_output;
+    bool opt_mem = opts.opt_mem;
+    std::size_t tape_size = opts.tape_size;
     constexpr std::uint64_t max_steps = 1'000'000;
     std::vector<std::uint32_t> jump(program.size(), 0);
     std::vector<std::uint32_t> stack;
@@ -600,8 +598,10 @@ inline void partial_eval(
     program = std::move(residual);
 }
 
-inline void batch_const_outputs(std::vector<Instruction>& program, std::vector<std::string>& const_strings, bool no_output) {
-    if (no_output) {
+inline void batch_const_outputs(Program& prog, const CompileOptions& opts) {
+    auto& program = prog.code;
+    auto& const_strings = prog.const_strings;
+    if (opts.no_output) {
         return;
     }
 
@@ -640,4 +640,21 @@ inline void batch_const_outputs(std::vector<Instruction>& program, std::vector<s
     }
 
     program = std::move(out);
+}
+
+inline void run_optimizations(Program& prog, const CompileOptions& opts) {
+    if (opts.opt_level >= 1) {
+        optimize(prog, opts);
+    }
+    if (opts.opt_level >= 2) {
+        partial_eval(prog, opts);
+    }
+    if (opts.opt_level >= 1) {
+        batch_const_outputs(prog, opts);
+    }
+    if (opts.opt_mem) {
+        prog.code.shrink_to_fit();
+        prog.linear_loops.shrink_to_fit();
+        prog.const_strings.shrink_to_fit();
+    }
 }

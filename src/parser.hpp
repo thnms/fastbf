@@ -9,7 +9,10 @@
 
 #include "ir.hpp"
 
-inline void parse(std::istream& file, std::vector<Instruction>& program, std::vector<LinearLoop>& linear_loops, bool trap_inf) {
+inline void parse(std::istream& file, Program& prog, const CompileOptions& opts) {
+    auto& program = prog.code;
+    auto& linear_loops = prog.linear_loops;
+    bool trap_inf = opts.trap_inf;
     std::vector<std::size_t> loop_stack;
     char chr;
     while (file.get(chr)) {

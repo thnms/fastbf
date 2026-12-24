@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,22 @@ struct Instruction {
 static_assert(sizeof(Instruction) == 8);
 
 using LinearLoop = std::vector<std::pair<std::int32_t, std::int8_t>>;
+
+struct Program {
+    std::vector<Instruction> code;
+    std::vector<LinearLoop> linear_loops;
+    std::vector<std::string> const_strings;
+};
+
+struct CompileOptions {
+    bool no_output = false;
+    bool trap_inf = false;
+    bool use_avx2 = false;
+    int opt_level = 2; // 0: minimal, 1: peephole + batching, 2: full (default)
+    bool opt_mem = false;
+    bool opt_size = false;
+    std::size_t tape_size = blob::tape_size;
+};
 
 inline bool is_bf_char(char chr) {
     return (chr == '>' || chr == '<' || chr == '+' || chr == '-' ||
